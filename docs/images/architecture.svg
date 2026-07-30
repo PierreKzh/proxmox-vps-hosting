@@ -1,44 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 690" role="img" aria-label="proxmox-vps-hosting architecture: users reach a firewall that routes four isolated zones (DMZ, infra, home, tenants); numbered arrows show how a VM is provisioned" font-family="Droid Sans, Segoe UI, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 690" role="img" aria-label="Architecture : les utilisateurs arrivent sur un pare-feu qui relie quatre zones isolées (DMZ, infra, home, tenants) ; les flèches numérotées montrent la création d’une VM" font-family="Droid Sans, Segoe UI, Helvetica, Arial, sans-serif">
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#334155"/></marker></defs>
 <rect width="1080" height="690" rx="12" fill="#ffffff"/>
 <rect x="30" y="20" width="210" height="46" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
-<text x="135.0" y="48.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">Users (Internet)</text>
+<text x="135.0" y="48.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">Utilisateurs (Internet)</text>
 <rect x="30" y="104" width="1020" height="50" rx="8" fill="#fee2e2" stroke="#b91c1c" stroke-width="1.5"/>
-<text x="540" y="126" font-size="15" fill="#7f1d1d" font-weight="700" text-anchor="middle">fw: nftables firewall and router</text>
-<text x="540" y="144" font-size="12" fill="#7f1d1d" font-weight="400" text-anchor="middle">default drop; all traffic between zones goes through it</text>
+<text x="540" y="126" font-size="15" fill="#7f1d1d" font-weight="700" text-anchor="middle">fw : pare-feu et routeur nftables</text>
+<text x="540" y="144" font-size="12" fill="#7f1d1d" font-weight="400" text-anchor="middle">tout est bloqué par défaut ; le trafic entre zones passe par lui</text>
 <rect x="30" y="180" width="225" height="350" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="1.5"/>
 <text x="44" y="204" font-size="16" fill="#c2410c" font-weight="700" text-anchor="start">DMZ</text>
-<text x="44" y="222" font-size="12" fill="#c2410c" font-weight="400" text-anchor="start">one VLAN per service</text>
+<text x="44" y="222" font-size="12" fill="#c2410c" font-weight="400" text-anchor="start">un VLAN par service</text>
 <rect x="295" y="180" width="225" height="350" rx="10" fill="#eff6ff" stroke="#1d4ed8" stroke-width="1.5"/>
 <text x="309" y="204" font-size="16" fill="#1d4ed8" font-weight="700" text-anchor="start">Infra</text>
-<text x="309" y="222" font-size="12" fill="#1d4ed8" font-weight="400" text-anchor="start">private network</text>
+<text x="309" y="222" font-size="12" fill="#1d4ed8" font-weight="400" text-anchor="start">réseau privé</text>
 <rect x="560" y="180" width="225" height="350" rx="10" fill="#f8fafc" stroke="#475569" stroke-width="1.5"/>
 <text x="574" y="204" font-size="16" fill="#475569" font-weight="700" text-anchor="start">Home</text>
-<text x="574" y="222" font-size="12" fill="#475569" font-weight="400" text-anchor="start">host and administration</text>
+<text x="574" y="222" font-size="12" fill="#475569" font-weight="400" text-anchor="start">hôte et administration</text>
 <rect x="825" y="180" width="225" height="350" rx="10" fill="#f0fdf4" stroke="#15803d" stroke-width="1.5"/>
 <text x="839" y="204" font-size="16" fill="#15803d" font-weight="700" text-anchor="start">Tenants</text>
-<text x="839" y="222" font-size="12" fill="#15803d" font-weight="400" text-anchor="start">one VLAN and one /24 each</text>
+<text x="839" y="222" font-size="12" fill="#15803d" font-weight="400" text-anchor="start">un VLAN et un /24 chacun</text>
 <rect x="50" y="240" width="185" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
 <text x="142.5" y="265.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">revproxy</text>
-<text x="142.5" y="283.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">nginx, TLS / SNI routing</text>
+<text x="142.5" y="283.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">nginx, TLS / routage SNI</text>
 <rect x="50" y="350" width="185" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
 <text x="142.5" y="375.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">webui-front</text>
 <text x="142.5" y="393.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">Node.js / Express</text>
 <rect x="315" y="240" width="185" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
 <text x="407.5" y="265.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">webui-back</text>
-<text x="407.5" y="283.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">FastAPI, scoped tokens</text>
+<text x="407.5" y="283.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">FastAPI, tokens limités</text>
 <rect x="315" y="335" width="185" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="407.5" y="360.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">Tenants repository</text>
-<text x="407.5" y="378.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">private Git (GitHub)</text>
+<text x="407.5" y="360.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">Dépôt vps-tenants</text>
+<text x="407.5" y="378.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">Git privé (GitHub)</text>
 <rect x="315" y="430" width="185" height="58" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
 <text x="407.5" y="455.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">runner</text>
 <text x="407.5" y="473.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">OpenTofu</text>
-<text x="407" y="513" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">also: vpn, ddns, mail</text>
+<text x="407" y="513" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">aussi : vpn, ddns, mail</text>
 <rect x="580" y="240" width="185" height="248" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
 <text x="672.5" y="351.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">Proxmox VE</text>
-<text x="672.5" y="369.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">runs every VM</text>
-<text x="672.5" y="387.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">and container</text>
-<text x="672" y="513" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">also: PiKVM (rescue)</text>
+<text x="672.5" y="369.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">fait tourner les VM</text>
+<text x="672.5" y="387.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">et conteneurs</text>
+<text x="672" y="513" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">aussi : PiKVM (secours)</text>
 <rect x="845" y="240" width="185" height="72" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
 <text x="937.5" y="263.0" font-size="15" fill="#1e293b" font-weight="700" text-anchor="middle">tenant t3</text>
 <text x="937.5" y="281.0" font-size="12" fill="#475569" font-weight="400" text-anchor="middle">VLAN 1003</text>
@@ -71,22 +71,22 @@
 <path d="M765 364H845" fill="none" stroke="#334155" stroke-width="1.8" marker-end="url(#a)"/>
 <circle cx="44" cy="560" r="11" fill="#1d4ed8"/>
 <text x="44" y="564.5" font-size="13" fill="#ffffff" font-weight="700" text-anchor="middle">1</text>
-<text x="64" y="565" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">The user signs in to the web UI</text>
+<text x="64" y="565" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">L’utilisateur se connecte à la WebUI</text>
 <circle cx="44" cy="592" r="11" fill="#1d4ed8"/>
 <text x="44" y="596.5" font-size="13" fill="#ffffff" font-weight="700" text-anchor="middle">2</text>
-<text x="64" y="597" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">The front calls the private API</text>
+<text x="64" y="597" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">Le front appelle l’API privée</text>
 <circle cx="44" cy="624" r="11" fill="#1d4ed8"/>
 <text x="44" y="628.5" font-size="13" fill="#ffffff" font-weight="700" text-anchor="middle">3</text>
-<text x="64" y="629" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">The API pushes the desired state</text>
+<text x="64" y="629" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">L’API pousse l’état désiré</text>
 <circle cx="44" cy="656" r="11" fill="#1d4ed8"/>
 <text x="44" y="660.5" font-size="13" fill="#ffffff" font-weight="700" text-anchor="middle">4</text>
-<text x="64" y="661" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">The runner picks up the change</text>
+<text x="64" y="661" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">Le runner récupère le changement</text>
 <circle cx="560" cy="560" r="11" fill="#1d4ed8"/>
 <text x="560" y="564.5" font-size="13" fill="#ffffff" font-weight="700" text-anchor="middle">5</text>
-<text x="580" y="565" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">OpenTofu creates or updates the VM; restricted</text>
+<text x="580" y="565" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">OpenTofu crée ou modifie la VM ; des brokers</text>
 <circle cx="560" cy="612" r="11" fill="#1d4ed8"/>
 <text x="560" y="616.5" font-size="13" fill="#ffffff" font-weight="700" text-anchor="middle">6</text>
-<text x="580" y="617" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">The API reads live status and controls power,</text>
-<text x="580" y="583" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">brokers then update fw and revproxy</text>
-<text x="580" y="635" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">backups and console</text>
+<text x="580" y="617" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">L’API lit l’état en direct et gère l’alimentation,</text>
+<text x="580" y="583" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">restreints mettent à jour fw et revproxy</text>
+<text x="580" y="635" font-size="14" fill="#1e293b" font-weight="400" text-anchor="start">les sauvegardes et la console</text>
 </svg>

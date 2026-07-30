@@ -1,16 +1,16 @@
-# vps-tenants: starter content for the tenants repository
+# vps-tenants : contenu de départ du dépôt des locataires
 
-Copy these files to the root of a **new, private** GitHub repository. Do not make it public: it will hold your users' data, and a self-hosted runner is attached to it.
+Copiez ces fichiers à la racine d'un **nouveau dépôt GitHub privé**. Ne le rendez pas public : il contiendra les données de vos utilisateurs, et un runner auto-hébergé y est branché.
 
-You only create `tenants.yml` (empty) and `.gitignore`. The platform adds the rest:
+Vous ne créez que `tenants.yml` (vide) et `.gitignore`. La plateforme ajoute le reste :
 
-| File | Written by | Contents |
+| Fichier | Écrit par | Contenu |
 |---|---|---|
-| `tenants.yml` | web UI back end | Desired state: VMs, ports, domains (plain text) |
-| `app-data.yml` | web UI back end | Accounts and invites (SOPS-encrypted) |
-| `audit-log.yml` | web UI back end | Audit log (SOPS-encrypted) |
-| `.sops.yaml` | web UI back end | Encryption rules |
-| `.github/workflows/ci.yml` | Ansible (`runner` role) | Starts the runner when `tenants.yml` changes |
-| `terraform.tfstate` | runner | OpenTofu state (encrypted) |
+| `tenants.yml` | back de la WebUI | État désiré : VM, ports, domaines (en clair) |
+| `app-data.yml` | back de la WebUI | Comptes et invitations (chiffrés avec SOPS) |
+| `audit-log.yml` | back de la WebUI | Journal d'audit (chiffré avec SOPS) |
+| `.sops.yaml` | back de la WebUI | Règles de chiffrement |
+| `.github/workflows/ci.yml` | Ansible (rôle `runner`) | Lance le runner quand `tenants.yml` change |
+| `terraform.tfstate` | runner | État OpenTofu (chiffré) |
 
-The format of `tenants.yml` is documented in [`tenants.example.yml`](../../ansible/roles/runner/files/opentofu/tenants.example.yml).
+Le format de `tenants.yml` est documenté dans [`tenants.example.yml`](../../ansible/roles/runner/files/opentofu/tenants.example.yml).
