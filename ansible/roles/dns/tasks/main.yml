@@ -1,0 +1,63 @@
+---
+# Force les résolveurs DNS via un /etc/resolv.conf STATIQUE, identique partout
+# (déterministe : les applis interrogent exactement ces serveurs, dans l'ordre).
+# On neutralise les gestionnaires qui voudraient réécrire resolv.conf :
+#   - NetworkManager (le cas échéant) -> dns=none ;
+#   - systemd-resolved (fw,vpn) -> on remplace le symlink stub par un fichier
+#     statique (méthode supportée, cf. man systemd-resolved). Cela contourne le
+#     stub 127.0.0.53 ET tout DNS par-lien hérité du DHCP (ex. 192.0.2.53 sur
+#     le réseau home), dont la priorité face au « global » est ambiguë.
+
+- name: Lister les services (détection NetworkManager)
+  ansible.builtin.service_facts:
+
+- name: Déterminer si NetworkManager gère le réseau
+  ansible.builtin.set_fact:
+    dns_nm_active: "{{ (ansible_facts.services['NetworkManager.service'].state | default('stopped')) == 'running' }}"
+
+# --- NetworkManager (si présent) : lui retirer la main sur resolv.conf ------
+- name: (NetworkManager) dns=none pour que NM n'écrase plus resolv.conf
+  ansible.builtin.copy:
+    dest: /etc/NetworkManager/conf.d/90-ansible-dns-none.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle dns)
+      [main]
+      dns=none
+  register: dns_nm_conf
+  when: dns_nm_active | bool
+
+- name: (NetworkManager) Recharger NM pour appliquer dns=none
+  ansible.builtin.command: systemctl reload NetworkManager
+  changed_when: false
+  when:
+    - dns_nm_active | bool
+    - dns_nm_conf is changed
+
+# --- /etc/resolv.conf statique (remplace un éventuel symlink resolved) ------
+- name: Écrire /etc/resolv.conf (statique, déterministe)
+  ansible.builtin.copy:
+    dest: /etc/resolv.conf
+    follow: false        # remplace le symlink stub-resolv.conf par un vrai fichier
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle dns) — résolveurs forcés, ordre = priorité.
+      {% for s in dns_servers %}
+      nameserver {{ s }}
+      {% endfor %}
+
+- name: Vérifier la résolution DNS
+  ansible.builtin.command: getent hosts deb.debian.org
+  changed_when: false
+  failed_when: false
+  register: dns_check
+
+- name: Résultat du test de résolution
+  ansible.builtin.debug:
+    msg: >-
+      Résolution {{ 'OK' if dns_check.rc == 0 else 'ÉCHEC (rc=' ~ dns_check.rc ~ ')' }}
+      {{ dns_check.stdout_lines | default([]) | first | default('') }}

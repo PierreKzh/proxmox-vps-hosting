@@ -1,0 +1,20 @@
+---
+# Premier fetch RÉEL de l'index apt, AVANT toute installation de paquet. L'image cloud
+# Debian (et les templates LXC) arrivent avec /var/lib/apt/lists VIDE mais d'mtime
+# récent (cloud-init vient de booter) : un `update_cache` assorti de `cache_valid_time`
+# se croit alors « frais » et NE fetch PAS -> l'index reste vide et les paquets sont
+# « introuvables » (et chaque retry re-saute la mise à jour). On force donc ici un vrai
+# `apt-get update` (sans cache_valid_time), ré-essayé (blips réseau/miroir fréquents
+# après un rebuild, le temps que le fw/NAT soit prêt). Une fois l'index peuplé, toutes
+# les tâches apt en aval (cache_valid_time: 3600) sont fiables.
+#
+# Exclut le PVE : ses dépôts sont (re)configurés par le rôle proxmox ; l'index par
+# défaut pointe le dépôt « entreprise » (401 sans abonnement) -> un update ici échouerait.
+- name: Mettre à jour l'index apt (premier fetch réel, résilient au réseau)
+  ansible.builtin.apt:
+    update_cache: true
+  register: base_apt_update
+  until: base_apt_update is succeeded
+  retries: 5
+  delay: 10
+  when: inventory_hostname != 'pve'

@@ -1,0 +1,198 @@
+---
+# ===========================================================================
+# OVERLAY D'ENVIRONNEMENT — prod (défaut).
+#   Mergé (SHALLOW, remplacement de clés de 1er niveau) par-dessus
+#   variables/vars.yml, côté OpenTofu (_shared.tf : merge()) ET Ansible
+#   (deploy.sh : -e @variables/env/<env>.yml, précédence extra-vars).
+#   Voir docs/PREPROD.md. Preprod = variables/env/preprod.yml (mêmes clés,
+#   valeurs différentes).
+#
+#   RÈGLE : tout bloc top-level qui a le moindre enfant variable par env vit
+#   ICI EN ENTIER (le merge ne fusionne pas en profondeur).
+# ===========================================================================
+
+# --- Identité de l'environnement -------------------------------------------
+env: "prod"
+vmid_offset: 0            # décalage des VMID (preprod = 100 -> 300-series)
+expose_public: true       # DNAT box actif (revproxy 80/443, WG). Preprod: false.
+tenants_branch: "main"    # branche vps-tenants pilotée par le back (WEBUI_BRANCH)
+secrets_file: "env/secrets.prod.sops.yml"   # fichier SOPS chargé par les playbooks (load_vars) ; clé age propre à prod
+
+# Bridges Proxmox PROPRES à la prod (le bloc vit ici, merge shallow). home = vmbr0
+# (NIC physique commun) ; infra/dmz/tenants = bridges dédiés prod (preprod = vmbr4/5/6).
+bridges:
+  home: "vmbr0"         # LAN home (NIC physique, déjà existant sur le PVE)
+  infra: "vmbr1"        # réseau infra privé prod (sans NIC physique)
+  dmz: "vmbr2"          # DMZ prod (VLAN-aware, sans NIC physique)
+  tenants: "vmbr3"      # tenants prod (VLAN-aware, sans NIC physique)
+
+# ===========================================================================
+# MACHINES — topologie complète (bloc entier : pve/pikvm physiques inclus, car
+# le merge est shallow). host / user / ssh_port (+ champs spécifiques).
+# ===========================================================================
+machines:
+
+  # PiKVM (Arch Linux ARM) — accès de secours : KVM-sur-IP du serveur + VPN + WoL
+  pikvm:
+    host: "192.168.50.151"
+    user: "root"                    # PiKVM : accès SSH par root (pas d'utilisateur 'pi')
+    ssh_port: 22
+
+  # Nœud Proxmox
+  pve:
+    host: "192.168.50.150"
+    user: "root"
+    ssh_port: 22
+    node: "pve"                     # nom du nœud (hostname du PVE)
+    mac: "aa:bb:cc:dd:ee:ff"        # MAC carte LAN (Wake-on-LAN)
+
+  # VM pare-feu
+  fw:
+    host: "192.168.50.152"           # IP côté home
+    user: "debian"                  # utilisateur cloud-init / SSH
+    ssh_port: 22
+    # net.ifnames=0 (drop-in GRUB posé par le rôle firewall) -> le noyau nomme les
+    # 4 pattes eth0..eth3 par ordre d'énumération (cohérent avec toutes les autres
+    # machines, mono-NIC en eth0). Sans ça, net2/net3 (hors cloud-init) seraient ens*.
+    home_interface: "eth0"            # net0 → vmbr0 (home, NAT sortie)
+    infra_interface: "eth1"           # net1 → vmbr1 (réseau infra)
+    dmz_interface: "eth2"             # net2 → vmbr2 (DMZ)
+    tenants_interface: "eth3"         # net3 → vmbr3 (tenants, TRUNK VLAN)
+
+  # Conteneur LXC dynamic DNS (réseau infra, derrière le pare-feu)
+  ddns:
+    host: "10.110.0.10"              # IP dans le réseau infra
+    user: "root"                    # LXC : compte root par défaut
+    ssh_port: 22
+
+  # VM serveur WireGuard d'accès à l'infra (réseau infra, derrière le pare-feu)
+  vpn_infra:
+    host: "10.110.0.20"              # IP (NIC physique) dans le réseau infra
+    user: "debian"                  # utilisateur cloud-init / SSH
+    ssh_port: 22
+    infra_interface: "eth0"           # NIC physique (porte d'entrée du trafic WG)
+
+  # Conteneur LXC relais mail (réseau infra, derrière le pare-feu)
+  mail:
+    host: "10.110.0.30"              # IP dans le réseau infra
+    user: "root"                    # LXC : compte root par défaut
+    ssh_port: 22
+
+  # VM runner GitHub Actions (réseau infra) — exécute les déploiements tenant.
+  runner:
+    host: "10.110.0.40"              # IP dans le réseau infra
+    user: "debian"                  # utilisateur cloud-init / SSH
+    ssh_port: 22
+
+  # VM reverse-proxy (DMZ) — façade HTTP(S) des tenants (nginx, passthrough TLS).
+  # Reçoit 80/443 (DNAT depuis le fw), route par domaine vers la VM tenant.
+  revproxy:
+    host: "10.130.0.2"               # IP dans la DMZ (zone revproxy, VLAN 30)
+    user: "debian"                  # utilisateur cloud-init / SSH
+    ssh_port: 22
+
+  # WebUI — 2 tiers. FRONT exposé (DMZ, zone webui VLAN 31) : web/OAuth/sessions,
+  # AUCUN secret durable. BACK non exposé (infra) : DB + clé SOPS + git + allocations.
+  # Le front ne joint QUE le back (API interne) ; le fw n'ouvre que ce flux.
+  webui_front:
+    host: "10.130.1.2"               # IP dans la DMZ (zone webui, VLAN 31)
+    user: "debian"
+    ssh_port: 22
+  webui_back:
+    host: "10.110.0.50"              # IP dans l'infra (non exposé)
+    user: "debian"
+    ssh_port: 22
+
+# ===========================================================================
+# RÉSEAUX — plages d'adresses (bloc entier)
+# ===========================================================================
+networks:
+
+  # Réseau home (LAN)
+  home:
+    subnet: "192.168.50.0/24"
+    gateway: "192.168.50.1"          # box
+    broadcast: "192.168.50.255"
+
+  # Réseau privé de l'INFRA (derrière le pare-feu). Les futurs réseaux fermés
+  # viendront s'ajouter ici (ex. 'app', 'app1'…).
+  infra:
+    subnet: "10.110.0.0/24"
+    gateway_ip: "10.110.0.1"         # IP de la VM pare-feu côté infra
+
+  # DMZ : services EXPOSÉS, SEGMENTÉS par VLAN (zones isolées entre elles, comme les
+  # tenants). Bridge vmbr2 VLAN-aware. Supernet pour les règles de zone ; chaque zone
+  # = un /24 + un VLAN 802.1q ; passerelle = sous-interface du pare-feu eth2.<vlan>.
+  #   revproxy : façade HTTP(S) (reçoit 80/443, route vers les tenants)
+  #   webui    : front de la WebUI (isolé du revproxy)
+  dmz:
+    supernet: "10.130.0.0/16"
+    zones:
+      revproxy: { vlan: 30, subnet: "10.130.0.0/24", gateway_ip: "10.130.0.1" }
+      webui:    { vlan: 31, subnet: "10.130.1.0/24", gateway_ip: "10.130.1.1" }
+
+  # Tenants : réseaux CLIENTS, un /24 par client sur un VLAN dédié (bridge
+  # VLAN-aware vmbr3). Pour le tenant de net_id N : subnet 10.120.N.0/24,
+  # VLAN = vlan_base + N, passerelle = sous-interface du pare-feu 10.120.N.1.
+  tenants:
+    supernet: "10.120.0.0/16"
+    vlan_base: 1000
+    vmid_base: 10000       # vmid_block = vmid_base + net_id*100 (tenant net_id 3 -> 10300-10399)
+
+  # Réseau VPN WireGuard de SECOURS (sur le PiKVM)
+  pikvm:
+    subnet: "10.108.0.0/24"
+    server_ip: "10.108.0.1"
+
+  # Réseau VPN WireGuard d'ACCÈS À L'INFRA (sur la VM 'vpn', réseau infra)
+  vpn_infra:
+    subnet: "10.109.0.0/24"
+    server_ip: "10.109.0.1"           # = wg0 de la VM 'vpn'
+    listen_port: 51820              # UDP — à rediriger box → firewall → vpn
+
+# ===========================================================================
+# RUNNER — repo GitHub cible + clé broker (label diffère par env)
+# ===========================================================================
+runner_github:
+  owner: "your-github-user"
+  repo: "vps-tenants"
+  labels: "self-hosted,pve,prod"
+
+# Clé PUBLIQUE broker du runner — autorisée (forced-command) sur le fw ET le
+# reverse-proxy. La PRIVÉE est dans les secrets (fw_broker_private_key).
+runner_broker_pubkey: "ssh-ed25519 AAAA_REPLACE_WITH_YOUR_PUBLIC_KEY runner->brokers"
+
+# ===========================================================================
+# WEBUI — bloc entier (public_host / age_pubkey / google_client_id diffèrent)
+# ===========================================================================
+webui:
+  api_port: 8000
+  front_port: 8080          # HTTP interne du front (DMZ) ; le revproxy termine le TLS devant
+  # Clé PUBLIQUE age du back — chiffre app-data.yml (SOPS) dans vps-tenants. La PRIVÉE
+  # (webui_age_key, secrets) n'est QUE sur le back -> le runner ne peut pas déchiffrer.
+  age_pubkey: "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  # Catalogue d'OS proposé (doit correspondre aux templates « tmpl-* » du PVE).
+  os_list: ["debian-13", "ubuntu-2404"]
+  # Budget CUMULÉ de ressources par tenant (SEULE limite ; nombre de VM libre).
+  quota: { cpu: 8, ram: 16384, disk: 100 }
+  # Rétention de sauvegardes : nb d'archives conservées PAR VM (vzdump prune-backups).
+  backups: { keep: 3 }
+  # Hôte public de la plateforme (domaine WebUI + commande SSH + cible CNAME des proxies).
+  public_host: "cloud.example.com"
+  # Email admin par défaut (toujours admin à la connexion, sans invite ni seed).
+  admin_email: "admin@example.com"
+  # Email de contact Let's Encrypt (compte serveur infra admin@example.com).
+  le_email: "admin@example.com"
+  # OAuth Google (login). client_id = public ; le secret est dans les secrets.
+  google_client_id: "000000000000-example.apps.googleusercontent.com"
+
+# ===========================================================================
+# PROVISIONING TENANT — le POOL diffère par env (prod: prod-tenants / preprod:
+# preprod-tenants). Le rôle/user/datastore/bridges/templates sont dans la base.
+# ===========================================================================
+tenant_token_pool: "prod-tenants"
+tenant_token_user: "prod-tenants@pve"   # user distinct par env (token = user!id -> pas de collision)
+
+# Chiffrement asymétrique du mot de passe SSH des VM (age) : recipient PUBLIC (le
+# back chiffre, seul le runner déchiffre). Preprod a son propre recipient.
+password_age_recipient: "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"

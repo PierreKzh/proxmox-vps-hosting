@@ -1,0 +1,7 @@
+---
+# Rôle mail_client : configure le Postfix LOCAL d'un hôte (le PVE) pour relayer
+# tout son courrier vers le LXC relais (qui pousse ensuite vers Gmail). N'écrase
+# PAS main.cf (postconf surgical) pour préserver la conf Proxmox existante.
+
+mail_client_relayhost: "[{{ machines.mail.host }}]:25"   # le LXC relais (infra)
+mail_client_alert_to: "{{ mail_relay.alert_to }}"        # destinataire de root

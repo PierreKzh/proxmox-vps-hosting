@@ -1,0 +1,28 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# ===========================================================================
+# Table « tenants » : STRUCTURE seulement. Les ÉLÉMENTS de la map @forwards sont
+# des données RUNTIME, posées/retirées par le runner via le broker tenant-netrules.
+#
+# Idempotent et NON destructif : `add table` / `add map` / `add chain` ne touchent
+# pas aux éléments existants. On ne `flush` QUE la chaîne (règles statiques),
+# JAMAIS la map (sinon on perdrait les publications de ports en service) ni le
+# ruleset. La passerelle/isolation par VLAN est posée par le broker tenant-vlan.
+# ===========================================================================
+
+add table inet tenants
+
+# Map des publications de ports : (IP publique . port public) -> (IP tenant . port).
+add map inet tenants forwards {
+    type ipv4_addr . inet_service : ipv4_addr . inet_service ;
+}
+
+# Chaîne DNAT : redirige le trafic entrant vers le tenant selon la map.
+add chain inet tenants prerouting { type nat hook prerouting priority dstnat; policy accept; }
+flush chain inet tenants prerouting
+add rule inet tenants prerouting dnat ip to ip daddr . tcp dport map @forwards
+
+# Masquerade du retour vers les tenants (la passerelle VLAN est sur ce fw).
+add chain inet tenants postrouting { type nat hook postrouting priority srcnat; policy accept; }
+flush chain inet tenants postrouting
+add rule inet tenants postrouting ip daddr {{ firewall_tenants_supernet }} masquerade

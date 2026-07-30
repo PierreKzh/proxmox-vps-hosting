@@ -1,0 +1,35 @@
+---
+# Valeurs par défaut du rôle wireguard (serveur VPN). Surchargées dans les
+# host_vars (pikvm, vpn_infra) pour ce qui diffère (port, subnet, clé, peers…).
+
+# Nom de l'interface tunnel (identique partout).
+wireguard_interface: "wg0"
+
+# Filtrage du routage par IP :
+#   false (défaut) = tout le trafic du tunnel est routé (cas PiKVM).
+#   true           = seuls les peers 'allowed_to_route: true' atteignent
+#                    'wireguard_routed_networks' ; les autres ne routent nulle part.
+wireguard_restrict_routing: false
+
+# Réseaux que les peers autorisés peuvent atteindre (mode restreint).
+wireguard_routed_networks: []
+
+# Réseaux atteints DERRIÈRE l'IP de la VM (masquerade ciblé, mode restreint).
+# Les réseaux routés ABSENTS de cette liste gardent l'IP source du client VPN
+# (utile quand un routeur en aval — ex. le pare-feu — sait router le retour vers
+# le subnet VPN). Vide = aucun masquerade ciblé (le mode ouvert masque tout).
+wireguard_masquerade_networks: []
+
+# Résolveurs DNS poussés aux clients dans leur conf générée. Mêmes résolveurs que
+# partout ailleurs (source unique : variables/vars.yml -> dns_servers).
+wireguard_dns: "{{ dns_servers | join(', ') }}"
+
+# Endpoint public que les clients utilisent pour joindre le serveur (nom DNS qui
+# suit l'IP maison, tenu à jour par le rôle dyndns). Identique pour les deux VPN
+# (pikvm + vpn_infra) et partagé avec la WebUI (même IP publique).
+wireguard_client_endpoint: "cloud.example.com"
+
+# Clé privée du serveur. Vide = générée sur l'hôte au 1er run (clé volatile :
+# change si la machine est recréée). Renseignée (depuis variables/env/secrets.<env>.sops.yml) = clé STABLE
+# → la clé publique ne change pas entre recréations (les clients restent valides).
+wireguard_server_private_key: ""

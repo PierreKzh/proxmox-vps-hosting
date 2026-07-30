@@ -1,0 +1,170 @@
+---
+# ===========================================================================
+# OVERLAY D'ENVIRONNEMENT — preprod (staging éphémère).
+#   Mergé (SHALLOW) par-dessus variables/vars.yml, comme prod.yml. Mêmes CLÉS
+#   que prod.yml, VALEURS différentes. Voir docs/PREPROD.md.
+#
+#   preprod = 5 briques app (fw, runner, revproxy, webui_front/back). vpn/ddns/
+#   mail sont prod-only : présents dans 'machines' (pour que hosts.yml résolve)
+#   mais JAMAIS déployés (playbooks/preprod.yml ne les cible pas).
+#
+#   ÉTAT : scaffold. Les entrées « À REMPLACER » dépendent de la mise en place
+#   one-time (clés age/broker propres à preprod -> secrets.preprod.sops.yml ;
+#   client OAuth). Preprod n'est pas déployable tant qu'elles ne sont pas remplies.
+# ===========================================================================
+
+# --- Identité de l'environnement -------------------------------------------
+env: "preprod"
+vmid_offset: 100                       # VMID 300-series (200 + 100)
+expose_public: false                   # PAS d'exposition Internet : accès par VPN admin
+tenants_branch: "preprod"              # branche vps-tenants dédiée (WEBUI_BRANCH)
+secrets_file: "env/secrets.preprod.sops.yml"   # secrets 100 % distincts de la prod (clé age dédiée)
+
+# Bridges Proxmox PROPRES à preprod (dédiés -> indépendance + isolation L2 native
+# vs prod). home = vmbr0 (NIC physique commun) ; infra/dmz/tenants = vmbr4/5/6.
+bridges:
+  home: "vmbr0"         # LAN home (NIC physique, commun avec la prod)
+  infra: "vmbr4"        # réseau infra privé preprod (sans NIC physique)
+  dmz: "vmbr5"          # DMZ preprod (VLAN-aware, sans NIC physique)
+  tenants: "vmbr6"      # tenants preprod (VLAN-aware, sans NIC physique)
+
+# ===========================================================================
+# MACHINES — mêmes hôtes logiques que prod, IP décalées. pve/pikvm = physiques
+# PARTAGÉS (identiques à prod). vpn_infra/ddns/mail : présents mais non déployés.
+# ===========================================================================
+machines:
+
+  # Physiques PARTAGÉS avec la prod (mêmes machines réelles).
+  pikvm:
+    host: "192.168.50.151"
+    user: "root"
+    ssh_port: 22
+  pve:
+    host: "192.168.50.150"
+    user: "root"
+    ssh_port: 22
+    node: "pve"
+    mac: "aa:bb:cc:dd:ee:ff"
+
+  # VM pare-feu preprod — même LAN home (192.168.50.0/24), IP distincte.
+  fw:
+    host: "192.168.50.153"             # .153 (prod = .152)
+    user: "debian"
+    ssh_port: 22
+    home_interface: "eth0"
+    infra_interface: "eth1"
+    dmz_interface: "eth2"
+    tenants_interface: "eth3"
+
+  # --- Prod-only (présents pour hosts.yml ; JAMAIS déployés en preprod) ---
+  ddns:
+    host: "10.111.0.10"
+    user: "root"
+    ssh_port: 22
+  vpn_infra:
+    host: "10.111.0.20"
+    user: "debian"
+    ssh_port: 22
+    infra_interface: "eth0"
+  mail:
+    host: "10.111.0.30"
+    user: "root"
+    ssh_port: 22
+
+  # --- Briques app preprod ---
+  runner:
+    host: "10.111.0.40"                # infra preprod 10.111.0.0/24
+    user: "debian"
+    ssh_port: 22
+  revproxy:
+    host: "10.131.0.2"                 # DMZ preprod, zone revproxy (VLAN 40)
+    user: "debian"
+    ssh_port: 22
+  webui_front:
+    host: "10.131.1.2"                # DMZ preprod, zone webui (VLAN 41)
+    user: "debian"
+    ssh_port: 22
+  webui_back:
+    host: "10.111.0.50"               # infra preprod (non exposé)
+    user: "debian"
+    ssh_port: 22
+
+# ===========================================================================
+# RÉSEAUX — preprod (bridges DÉDIÉS vmbr4/5/6, isolation L2 native par bridge + VLAN).
+# ===========================================================================
+networks:
+
+  # Home = même LAN que prod (même box), le fw preprod y prend .153.
+  home:
+    subnet: "192.168.50.0/24"
+    gateway: "192.168.50.1"
+    broadcast: "192.168.50.255"
+
+  # Infra preprod : 10.111.0.0/24 (prod = 10.110.0.0/24).
+  infra:
+    subnet: "10.111.0.0/24"
+    gateway_ip: "10.111.0.1"           # fw preprod côté infra
+
+  # DMZ preprod : supernet 10.131.0.0/16, VLAN 40/41 (prod = 10.130 / VLAN 30/31).
+  dmz:
+    supernet: "10.131.0.0/16"
+    zones:
+      revproxy: { vlan: 40, subnet: "10.131.0.0/24", gateway_ip: "10.131.0.1" }
+      webui:    { vlan: 41, subnet: "10.131.1.0/24", gateway_ip: "10.131.1.1" }
+
+  # Tenants preprod : supernet 10.121.0.0/16, vlan_base 2000 (prod = 10.120 / 1000).
+  tenants:
+    supernet: "10.121.0.0/16"
+    vlan_base: 2000
+    vmid_base: 20000       # tenants preprod 20300+ (distinct des 10300+ prod, sur le PVE partagé)
+
+  # VPN de secours (pikvm) : prod-only, gardé pour cohérence du bloc.
+  pikvm:
+    subnet: "10.108.0.0/24"
+    server_ip: "10.108.0.1"
+
+  # VPN d'accès infra : prod-only (preprod n'a pas de VM vpn). Gardé pour le bloc.
+  vpn_infra:
+    subnet: "10.109.0.0/24"
+    server_ip: "10.109.0.1"
+    listen_port: 51820
+
+# ===========================================================================
+# RUNNER — même repo vps-tenants, LABEL distinct (les workflows preprod ciblent
+# ce label). Broker key PROPRE à preprod (privée -> secrets.preprod.sops.yml).
+# ===========================================================================
+runner_github:
+  owner: "your-github-user"
+  repo: "vps-tenants"
+  labels: "self-hosted,pve,preprod"
+
+runner_broker_pubkey: "ssh-ed25519 AAAA_REPLACE_WITH_YOUR_PUBLIC_KEY runner->brokers (preprod)"
+
+# ===========================================================================
+# WEBUI — non exposée (accès VPN). public_host interne ; clés/oauth propres preprod.
+# ===========================================================================
+webui:
+  api_port: 8000
+  front_port: 8080
+  age_pubkey: "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  os_list: ["debian-13", "ubuntu-2404"]
+  quota: { cpu: 8, ram: 16384, disk: 100 }
+  backups: { keep: 3 }
+  # Pas d'exposition publique, MAIS domaine à TLD PUBLIC valide (sinon Google OAuth
+  # refuse l'URI de redirection). Aucun enregistrement DNS public requis : on le
+  # résout LOCALEMENT via le VPN admin (/etc/hosts -> IP DMZ du front preprod). Cert
+  # auto-signé pour ce CN (avertissement navigateur assumé ; pas de Let's Encrypt).
+  public_host: "preprod.cloud.example.com"
+  # Email admin par défaut (toujours admin à la connexion). Modifiable par env.
+  admin_email: "admin@example.com"
+  le_email: "admin@example.com"
+  google_client_id: "000000000000-example.apps.googleusercontent.com"
+
+# ===========================================================================
+# PROVISIONING TENANT — pool preprod dédié (créé one-time, PAS par le rôle
+# proxmox destructif). Recipient age du mot de passe VM propre à preprod.
+# ===========================================================================
+tenant_token_pool: "preprod-tenants"
+tenant_token_user: "preprod-tenants@pve"   # user PROPRE preprod -> token preprod-tenants@pve!ci, isolé du prod
+
+password_age_recipient: "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"

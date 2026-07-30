@@ -1,0 +1,31 @@
+---
+# ≈ rôle dns, version Arch/PiKVM. Résolveurs DNS statiques et déterministes (mêmes
+# que partout : vars.yml -> dns_servers). PiKVM n'utilise PAS NetworkManager ; on
+# écrit directement un /etc/resolv.conf figé (follow:false remplace un éventuel
+# symlink vers le stub systemd-resolved). Le fichier persiste au reboot (écrit sur
+# le rootfs pendant la fenêtre rw).
+
+- name: Écrire /etc/resolv.conf (statique, déterministe)
+  ansible.builtin.copy:
+    dest: /etc/resolv.conf
+    follow: false
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle pikvm) — résolveurs forcés, ordre = priorité.
+      {% for s in dns_servers %}
+      nameserver {{ s }}
+      {% endfor %}
+
+- name: Vérifier la résolution DNS
+  ansible.builtin.command: getent hosts github.com
+  changed_when: false
+  failed_when: false
+  register: pikvm_dns_check
+
+- name: Résultat du test de résolution
+  ansible.builtin.debug:
+    msg: >-
+      Résolution DNS {{ 'OK' if pikvm_dns_check.rc == 0
+                        else 'ÉCHEC (rc=' ~ pikvm_dns_check.rc ~ ')' }}

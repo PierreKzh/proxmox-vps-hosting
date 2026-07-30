@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# ===========================================================================
+# Réconciliation tenant AUTONOME (timer systemd, ~chaque minute) — filet de
+# sécurité indépendant du push GitHub. Récupère le DERNIER vps-tenants (tenants.yml
+# + state) et rejoue le réconciliateur : tofu réconcilie les VM (add/remove via le
+# state), les brokers fw synchronisent les flux (add/remove déclaratif). Idempotent :
+# si rien n'a changé, c'est un no-op.
+# ===========================================================================
+set -euo pipefail
+
+CHECKOUT="{{ tenant_checkout_dir }}"
+OWNER="{{ runner_github.owner }}"
+REPO="{{ runner_github.repo }}"
+BRANCH="{{ tenants_branch | default('main') }}"   # branche de l'ENV (prod: main ; preprod: preprod)
+# Deploy key SSH : écriture LIMITÉE à vps-tenants (runner = machine non fiable).
+# Sert au clone ET au push du state (GIT_SSH_COMMAND hérité par tenant-reconcile).
+# IMPORTANT : on passe par ssh.github.com:443 (SSH-sur-HTTPS) car le pare-feu ne
+# laisse sortir que le 443 (le 22 sortant est bloqué). L'URL ssh:// porte donc
+# l'hôte ssh.github.com et le port 443.
+export GIT_SSH_COMMAND="ssh -i {{ tenant_deploy_key_file }} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null"
+URL="ssh://git@ssh.github.com:443/${OWNER}/${REPO}.git"
+
+# Checkout propre = exactement l'état distant (évite toute dérive locale).
+if [ -d "$CHECKOUT/.git" ]; then
+  git -C "$CHECKOUT" remote set-url origin "$URL"
+  git -C "$CHECKOUT" fetch -q origin "$BRANCH"
+  git -C "$CHECKOUT" reset -q --hard "origin/$BRANCH"
+else
+  rm -rf "$CHECKOUT"
+  git clone -q --branch "$BRANCH" "$URL" "$CHECKOUT"
+fi
+
+# tenant-reconcile lit WS = GITHUB_WORKSPACE (tenants.yml + state) et push le state.
+export GITHUB_WORKSPACE="$CHECKOUT"
+exec /usr/local/bin/tenant-reconcile

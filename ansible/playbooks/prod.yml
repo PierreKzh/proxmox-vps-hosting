@@ -1,0 +1,19 @@
+---
+# ===========================================================================
+# PROD — lance TOUTE la plateforme prod (machines physiques + virtuelles) en une
+# commande, dans l'ordre de CONNECTIVITÉ (le pare-feu en premier). Pendant prod du
+# sous-ensemble applicatif preprod (playbooks/preprod.yml). Sélectionné par
+# deploy.sh (SITE_PB = <env>.yml).
+#   ansible-playbook playbooks/prod.yml -e @../variables/env/prod.yml
+# Pour ne (re)configurer que les VM/CT : playbooks/virtual.yml.
+# ===========================================================================
+- import_playbook: proxmox.yml
+- import_playbook: firewall.yml
+- import_playbook: vpn_infra.yml
+- import_playbook: ddns.yml
+- import_playbook: mail.yml
+- import_playbook: pikvm.yml
+- import_playbook: runner.yml
+- import_playbook: revproxy.yml
+- import_playbook: webui_back.yml
+- import_playbook: webui_front.yml

@@ -1,0 +1,3 @@
+---
+# (Aucun handler pour l'instant — la reconfig des dépôts ne nécessite pas de
+# redémarrage de service ; pveproxy lit storage.cfg/user.cfg à chaud.)

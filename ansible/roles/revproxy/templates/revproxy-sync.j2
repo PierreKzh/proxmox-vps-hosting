@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# ===========================================================================
+# BROKER « revproxy-sync » — capacité BORNÉE appelée par le runner via sudo.
+# DÉCLARATIF : lit sur stdin la liste COMPLÈTE des publications désirées (une ligne
+# PAR PORT web ouvert) et régénère la conf nginx, teste, recharge. Une publication
+# retirée disparaît. 443 = map SNI passthrough (la VM termine le TLS, porte son cert) ;
+# 80 = vhost relais Host->backend (la VM gère son ACME + sa redirection, AUCUN 301
+# imposé). Le runner ne pose JAMAIS de conf arbitraire : DONNÉES validées ici (backend
+# forcément dans le subnet tenants).
+#
+#   revproxy-sync sync     # < lignes « domain backend_ip webport(80|443) backend_port »
+# ===========================================================================
+set -euo pipefail
+
+HTTP_DIR="{{ revproxy_http_dir }}"
+STREAM_DIR="{{ revproxy_stream_dir }}"
+PREFIX="{{ revproxy_tenants_supernet | regex_replace('\\.0\\.0/16$', '.') }}"   # ex. 10.120.
+
+die() { echo "revproxy-sync: $*" >&2; exit 1; }
+[ "${1:-}" = "sync" ] || die "usage: revproxy-sync sync (liste sur stdin)"
+
+http_conf=""; stream_map=""
+while read -r domain backend web_port backend_port _; do
+  [ -z "${domain:-}" ] && continue
+  [[ "$domain" =~ ^[a-zA-Z0-9.-]+$ ]] || die "domaine '$domain' invalide"
+  [[ "$backend" == ${PREFIX}* ]]      || die "backend $backend hors subnet tenants"
+  [[ "$backend_port" =~ ^[0-9]+$ ]] && (( backend_port >= 1 && backend_port <= 65535 )) || die "backend_port '$backend_port' invalide"
+  case "$web_port" in
+    443)  # passthrough TLS par SNI : la VM termine le TLS et porte son certificat.
+      stream_map+="    ${domain} ${backend}:${backend_port};"$'\n' ;;
+    80)   # relais HTTP par Host : la VM gère son ACME + sa redirection (aucune imposée).
+      http_conf+="server { listen 80; server_name ${domain}; location / { proxy_pass http://${backend}:${backend_port}; } }"$'\n' ;;
+    *)    die "port web '$web_port' invalide (80|443)" ;;
+  esac
+done
+
+# Sauvegarde -> écriture -> test -> reload (rollback si « nginx -t » échoue).
+cp -f "$HTTP_DIR/tenants.conf"  "$HTTP_DIR/tenants.conf.bak"  2>/dev/null || true
+cp -f "$STREAM_DIR/tenants.map" "$STREAM_DIR/tenants.map.bak" 2>/dev/null || true
+printf '%s' "$http_conf"  > "$HTTP_DIR/tenants.conf"
+printf '%s' "$stream_map" > "$STREAM_DIR/tenants.map"
+
+if nginx -t >/dev/null 2>&1; then
+  systemctl reload nginx
+  rm -f "$HTTP_DIR/tenants.conf.bak" "$STREAM_DIR/tenants.map.bak"
+else
+  mv -f "$HTTP_DIR/tenants.conf.bak"  "$HTTP_DIR/tenants.conf"  2>/dev/null || rm -f "$HTTP_DIR/tenants.conf"
+  mv -f "$STREAM_DIR/tenants.map.bak" "$STREAM_DIR/tenants.map" 2>/dev/null || rm -f "$STREAM_DIR/tenants.map"
+  die "nginx -t a échoué -> conf précédente conservée"
+fi

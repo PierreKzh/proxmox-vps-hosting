@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# ===========================================================================
+# BROKER « tenant-vlan » — capacité BORNÉE appelée par le runner via sudo.
+# DÉCLARATIF : lit sur stdin la liste COMPLÈTE des net_id désirés, crée les
+# passerelles manquantes (sous-interface VLAN {{ firewall_tenants_interface }}.<vlan>
+# portant 10.120.<net_id>.1/24) et SUPPRIME celles qui ne sont plus désirées.
+# SANS ÉTAT local : la vérité est tenants.yml (le runner réconcilie). vlan = base+net_id.
+#
+#   tenant-vlan sync     # < net_id sur stdin (espaces/lignes)
+# ===========================================================================
+set -euo pipefail
+
+TRUNK="{{ firewall_tenants_interface }}"
+VLAN_BASE={{ firewall_tenants_vlan_base }}
+PREFIX="{{ firewall_tenants_supernet | regex_replace('\\.0\\.0/16$', '.') }}"   # ex. 10.120. (prod) / 10.121. (preprod)
+
+die() { echo "tenant-vlan: $*" >&2; exit 1; }
+valid() { [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 254 )); }
+
+_add() {  # $1 = net_id -> (re)pose <trunk>.<vlan> = 10.120.<net_id>.1/24
+  local nid="$1" vlan dev
+  valid "$nid" || die "net_id '$nid' invalide (1..254)"
+  vlan=$(( VLAN_BASE + nid )); dev="${TRUNK}.${vlan}"
+  ip link show "$dev" >/dev/null 2>&1 || ip link add link "$TRUNK" name "$dev" type vlan id "$vlan"
+  ip link set "$dev" up
+  ip addr replace "${PREFIX}${nid}.1/24" dev "$dev"
+}
+
+[ "${1:-}" = "sync" ] || die "usage: tenant-vlan sync  (net_id sur stdin)"
+
+# Crée les passerelles désirées...
+desired=""
+while read -r line; do for nid in $line; do desired+=" $nid "; _add "$nid"; done; done
+
+# ...puis supprime les sous-interfaces <trunk>.<vlan> qui ne sont plus désirées.
+for dev in $(ip -o link show 2>/dev/null | sed -E 's/^[0-9]+: ([^:@]+).*/\1/' | grep -E "^${TRUNK}\.[0-9]+$" || true); do
+  nid=$(( ${dev##*.} - VLAN_BASE ))
+  case " $desired " in *" $nid "*) : ;; *) ip link del "$dev" 2>/dev/null || true ;; esac
+done
+
+# Ping de la PROPRE passerelle de chaque tenant : on (re)remplit la chaîne
+# tenant_gw_icmp de la table « site » (par tenant : son VLAN -> SA passerelle).
+# Un tenant ne ping donc QUE 10.120.<son net_id>.1, jamais celle d'un voisin.
+# Best-effort : la table site peut ne pas exister avant le 1er déploiement du fw.
+if nft list chain inet site tenant_gw_icmp >/dev/null 2>&1; then
+  nft flush chain inet site tenant_gw_icmp
+  for nid in $desired; do
+    nft add rule inet site tenant_gw_icmp iifname "${TRUNK}.$(( VLAN_BASE + nid ))" ip daddr "${PREFIX}${nid}.1" ip protocol icmp accept
+  done
+fi

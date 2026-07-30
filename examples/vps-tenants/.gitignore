@@ -1,0 +1,3 @@
+# terraform.tfstate est versionné car chiffré ; ses sauvegardes ne le sont pas.
+*.tfstate.*
+.terraform/

@@ -1,0 +1,75 @@
+---
+# ===========================================================================
+# Rôle firewall : transforme la VM Debian en passerelle filtrante (nftables)
+# entre les zones (home / infra / DMZ / tenants).
+#
+# MODÈLE PULL (cf. docs/ARCHITECTURE.md) : le fw NE reçoit RIEN de l'extérieur. Il
+# COMPOSE « table inet site » à partir des `exposed_flows` / `exposed_nat`
+# déclarés par chaque hôte (lus via hostvars), et (re)pose la STRUCTURE de
+# « table inet tenants » (les éléments de la map sont des données runtime posées
+# par le runner via le broker). JAMAIS de `flush ruleset`.
+# ===========================================================================
+
+# Interfaces (source : variables/vars.yml -> machines.fw).
+firewall_home_interface: "{{ machines.fw.home_interface }}"     # net0 (home, NAT sortie)
+firewall_infra_interface: "{{ machines.fw.infra_interface }}"     # net1 (réseau infra)
+firewall_dmz_interface: "{{ machines.fw.dmz_interface }}"      # net2 (DMZ, TRUNK VLAN)
+firewall_tenants_interface: "{{ machines.fw.tenants_interface }}"   # net3 (tenants, TRUNK)
+# IP du reverse-proxy (DMZ) : source des flux revproxy->tenant (broker sync-proxy).
+firewall_revproxy_ip: "{{ machines.revproxy.host }}"
+
+# Sous-réseaux (source : variables/vars.yml -> networks).
+firewall_infra_subnet: "{{ networks.infra.subnet }}"
+firewall_home_subnet: "{{ networks.home.subnet }}"   # interdit au réseau infra
+# DMZ segmentée : supernet pour les règles de zone ; les zones (VLAN + /24 + gw)
+# servent à poser les sous-interfaces eth2.<vlan> (site-interfaces).
+firewall_dmz_supernet: "{{ networks.dmz.supernet }}"
+firewall_dmz_zones: "{{ networks.dmz.zones }}"
+
+# Ports/protocoles que les réseaux infra et DMZ ont le droit d'émettre vers l'extérieur.
+firewall_infra_egress_tcp_ports: [80, 443, 53]
+firewall_infra_egress_udp_ports: [53, 123]    # DNS + NTP
+firewall_dmz_egress_tcp_ports: [80, 443, 53]
+firewall_dmz_egress_udp_ports: [53, 123]      # DNS + NTP
+firewall_allow_icmp: true                # ping sortant (diagnostic)
+
+# Administration de la VM pare-feu : SSH autorisé depuis le LAN home seulement.
+firewall_ssh_allowed_from: "{{ networks.home.subnet }}"
+
+# Anti-brute-force SSH des VM tenant : limite les NOUVELLES connexions vers un port
+# interne 22 (post-DNAT) à ce taux PAR IP source. Ne touche QUE le SSH ; les autres
+# services tenant passent sans bridage. Au-delà -> drop (ralentit le bot, n'impacte
+# pas un usage humain). Le fw ne voit pas l'échec d'auth (L7) -> c'est un throttle.
+firewall_tenant_ssh_ratelimit: "10/minute"
+
+# Anti-flood HTTP(S) : limite les NOUVELLES connexions :80/:443 (DNAT WAN -> revproxy)
+# PAR IP source. Le front WebUI est derrière le stream SNI L4 du revproxy et ne voit pas
+# l'IP réelle -> le throttle per-IP se fait ICI (le fw voit la vraie source). Généreux
+# (navigation normale = peu de connexions, surtout en HTTP/2) ; au-delà -> drop.
+firewall_https_conn_ratelimit: "100/minute"
+
+# Hôtes dont le fw lit les flux (exposed_flows / exposed_nat / exposed_fw_routes).
+# Par défaut : tout l'inventaire (les hôtes sans déclaration sont ignorés).
+firewall_flow_hosts: "{{ groups['all'] | sort }}"
+
+# --- Réseaux TENANTS (table inet tenants + brokers) -------------------------
+# Source unique = networks.tenants (par env). prod : 10.120.0.0/16 / 1000 ;
+# preprod : 10.121.0.0/16 / 2000 -> pas de collision sur le PVE/fw partagés.
+firewall_tenants_supernet: "{{ networks.tenants.supernet }}"    # supernet clients (validation broker)
+firewall_tenants_vlan_base: "{{ networks.tenants.vlan_base }}"  # vlan = base + net_id
+
+# --- Brokers (capacités bornées appelées par le runner en sudo) -------------
+# Le runner (machine non fiable) ne peut QUE invoquer ces wrappers scopés.
+firewall_broker_dir: "/usr/local/sbin"
+# Compte sous lequel le runner s'authentifie sur le fw (forced-command) puis
+# appelle le broker en sudo. = l'utilisateur du fw (root login désactivé).
+firewall_broker_user: "{{ machines.fw.user }}"
+# Plage de ports PUBLICS autorisés pour les publications tenant (DNAT @forwards).
+# Chaque tenant a un sous-bloc de 100 ports ici-dedans (validé côté tofu/runner).
+firewall_tenant_pub_port_min: 30000
+firewall_tenant_pub_port_max: 49151
+
+# Clé PUBLIQUE du runner autorisée à invoquer les brokers (via le dispatcher
+# tenant-broker en forced-command). Non secrète. Sa privée = secret
+# fw_broker_private_key (déposé sur le runner). Vide -> on n'installe pas l'accès.
+firewall_runner_broker_pubkey: "{{ runner_broker_pubkey }}"

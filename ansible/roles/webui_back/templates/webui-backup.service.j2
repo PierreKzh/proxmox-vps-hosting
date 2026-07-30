@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Balayage de sauvegarde AUTOMATIQUE des VM tenant. N'écrit RIEN lui-même : il déclenche
+# l'endpoint interne du back (curl localhost + secret partagé), qui sauvegarde chaque VM et
+# purge à sa rétention. Tout se passe EN-PROCESS côté back -> pas de writer git concurrent.
+[Unit]
+Description=WebUI — sauvegarde automatique des VM tenant
+After=webui-api.service
+Wants=webui-api.service
+
+[Service]
+Type=oneshot
+# WEBUI_API_SECRET vient de webui.env (le back n'accepte cet endpoint qu'avec ce secret).
+EnvironmentFile={{ webui_dir }}/webui.env
+ExecStart=/usr/bin/curl -fsS -m 900 -X POST \
+  -H "Authorization: Bearer ${WEBUI_API_SECRET}" \
+  http://127.0.0.1:{{ webui.api_port }}/internal/backup-sweep

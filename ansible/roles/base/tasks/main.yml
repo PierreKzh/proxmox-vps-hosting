@@ -1,0 +1,11 @@
+---
+# Réglages système de base, communs aux machines Debian (VM, LXC, PVE). Le PiKVM
+# (Arch) a son propre rôle système : voir roles/pikvm.
+- name: Index apt à jour (premier fetch réel, avant toute installation)
+  ansible.builtin.import_tasks: apt-update.yml
+
+- name: Fuseau horaire
+  ansible.builtin.import_tasks: timezone.yml
+
+- name: Clavier de la console
+  ansible.builtin.import_tasks: keyboard.yml

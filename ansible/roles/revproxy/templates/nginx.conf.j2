@@ -1,0 +1,78 @@
+# {{ ansible_managed }}
+# nginx façade tenants : http (proxy par Host sur :80) + stream (passthrough TLS
+# par SNI sur :443). Conf des vhosts/maps générée par le broker revproxy-sync.
+user www-data;
+worker_processes auto;
+pid /run/nginx.pid;
+include /etc/nginx/modules-enabled/*.conf;   # charge le module stream (passthrough)
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    sendfile on;
+    tcp_nopush on;
+    types_hash_max_size 2048;
+    server_tokens off;
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /var/log/nginx/access.log;
+    error_log /var/log/nginx/error.log;
+
+    # Proxy DIRECT, sans cache. Réglages communs.
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # WebSocket : « Connection: upgrade » quand le client demande un upgrade, « close » sinon.
+    # Utilisé par le vhost WebUI (console noVNC) — le TLS reste terminé ici (pas de clé sur le front).
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        ''      close;
+    }
+
+    # Domaine inconnu sur :80 -> 444 (ferme sans répondre).
+    server {
+        listen 80 default_server;
+        server_name _;
+        return 444;
+    }
+
+    # WebUI (panel) sur :80 — sert le challenge ACME (émission/renouvellement du cert)
+    # puis force https. STATIQUE (pas géré par le broker).
+    server {
+        listen 80;
+        server_name {{ revproxy_webui_domain }};
+        location /.well-known/acme-challenge/ { root {{ revproxy_acme_webroot }}; }
+        location / { return 301 https://$host$request_uri; }
+    }
+    # WebUI : terminaison TLS LOCALE (serveur 8443 ssl) -> proxy vers le front. Déposé
+    # par webui-cert-ensure UNE FOIS le cert obtenu (glob -> pas d'erreur tant qu'absent,
+    # donc nginx démarre même sans cert). Le stream route le SNI WebUI ici.
+    include {{ revproxy_webui_tls_dir }}/*.conf;
+
+    # Vhosts tenant (1 fichier généré par le broker). Glob -> pas d'erreur si vide.
+    include {{ revproxy_http_dir }}/*.conf;
+}
+
+stream {
+    # 443 PASSTHROUGH : ssl_preread lit le SNI du ClientHello SANS déchiffrer ;
+    # la map SNI->backend est générée par le broker. SNI inconnu -> backend vide
+    # -> nginx ferme la connexion.
+    map $ssl_preread_server_name $tenant_tls_backend {
+        default "";
+        # WebUI : routé vers le terminateur TLS local (le serveur 8443 n'écoute qu'une
+        # fois le cert obtenu ; d'ici là la connexion https échoue, c'est attendu).
+        {{ revproxy_webui_domain }} 127.0.0.1:{{ revproxy_webui_tls_port }};
+        include {{ revproxy_stream_dir }}/*.map;
+    }
+
+    server {
+        listen 443;
+        ssl_preread on;
+        proxy_pass $tenant_tls_backend;
+    }
+}

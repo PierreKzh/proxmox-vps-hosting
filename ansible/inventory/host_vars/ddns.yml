@@ -1,0 +1,4 @@
+---
+# DDNS (LXC root). Utilisateur Ansible = root → root par clé (le défaut du rôle
+# ssh est "no", qui verrouillerait root).
+ssh_permit_root_login: "prohibit-password"

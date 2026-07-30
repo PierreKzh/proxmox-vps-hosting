@@ -1,0 +1,135 @@
+---
+# Installe les outils + l'agent GitHub Actions self-hosted et l'enregistre.
+
+- name: Installer git, curl, jq, ansible, openssh-client
+  ansible.builtin.apt:
+    name: [git, curl, jq, ansible, openssh-client]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: runner_apt
+  until: runner_apt is succeeded
+  retries: 5
+  delay: 10
+
+- name: Installer OpenTofu (dépôt officiel)
+  ansible.builtin.shell: |
+    set -o pipefail
+    curl -fsSL https://get.opentofu.org/install-opentofu.sh -o /tmp/install-tofu.sh
+    bash /tmp/install-tofu.sh --install-method deb
+  args:
+    executable: /bin/bash
+    creates: /usr/bin/tofu
+
+- name: Créer l'utilisateur de l'agent
+  ansible.builtin.user:
+    name: "{{ runner_user }}"
+    system: true
+    home: "{{ runner_dir }}"
+    create_home: false
+    shell: /bin/bash
+
+- name: Créer le dossier de l'agent
+  ansible.builtin.file:
+    path: "{{ runner_dir }}"
+    state: directory
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0755"
+
+- name: Récupérer la dernière version de l'agent runner
+  ansible.builtin.uri:
+    url: https://api.github.com/repos/actions/runner/releases/latest
+    headers:
+      Authorization: "Bearer {{ runner_registration_pat }}"
+    return_content: true
+  register: runner_release
+  no_log: true
+
+- name: Déterminer la version
+  ansible.builtin.set_fact:
+    runner_version: "{{ runner_release.json.tag_name | regex_replace('^v', '') }}"
+
+- name: L'agent est-il déjà extrait ?
+  ansible.builtin.stat:
+    path: "{{ runner_dir }}/run.sh"
+  register: runner_extracted
+
+- name: Télécharger l'agent runner
+  ansible.builtin.get_url:
+    url: "https://github.com/actions/runner/releases/download/v{{ runner_version }}/actions-runner-linux-{{ runner_arch }}-{{ runner_version }}.tar.gz"
+    dest: /tmp/actions-runner.tar.gz
+    mode: "0644"
+  when: not runner_extracted.stat.exists
+
+- name: Extraire l'agent
+  ansible.builtin.unarchive:
+    src: /tmp/actions-runner.tar.gz
+    dest: "{{ runner_dir }}"
+    remote_src: true
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+  when: not runner_extracted.stat.exists
+
+- name: Le runner est-il déjà configuré ?
+  ansible.builtin.stat:
+    path: "{{ runner_dir }}/.runner"
+  register: runner_configured
+
+- name: Installer les dépendances système de l'agent (.NET)
+  ansible.builtin.command:
+    cmd: ./bin/installdependencies.sh
+    chdir: "{{ runner_dir }}"
+  when: not runner_configured.stat.exists
+
+- name: Obtenir un registration-token (API GitHub via le PAT)
+  ansible.builtin.uri:
+    url: "https://api.github.com/repos/{{ runner_github_owner }}/{{ runner_github_repo }}/actions/runners/registration-token"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ runner_registration_pat }}"
+      Accept: "application/vnd.github+json"
+    status_code: 201
+  register: runner_reg_token
+  no_log: true
+  when: not runner_configured.stat.exists
+
+# config.sh refuse de tourner en root -> on bascule sur l'utilisateur dédié via
+# runuser (root le lance), ce qui évite la mécanique Ansible become_user (ACL des
+# fichiers temp, qui échoue sans le paquet 'acl'). Le cwd (runner_dir) est conservé.
+- name: Configurer le runner (config.sh en tant que {{ runner_user }})
+  ansible.builtin.command:
+    cmd: >
+      runuser -u {{ runner_user }} -- ./config.sh --unattended
+      --url https://github.com/{{ runner_github_owner }}/{{ runner_github_repo }}
+      --token {{ runner_reg_token.json.token }}
+      --name {{ runner_name }}
+      --labels {{ runner_labels }}
+      --replace
+    chdir: "{{ runner_dir }}"
+  no_log: true
+  when: not runner_configured.stat.exists
+
+- name: Installer le service de l'agent
+  ansible.builtin.command:
+    cmd: "./svc.sh install {{ runner_user }}"
+    chdir: "{{ runner_dir }}"
+  when: not runner_configured.stat.exists
+
+- name: Démarrer le service de l'agent
+  ansible.builtin.command:
+    cmd: "./svc.sh start"
+    chdir: "{{ runner_dir }}"
+  when: not runner_configured.stat.exists
+
+- name: État du service de l'agent
+  ansible.builtin.command:
+    cmd: "./svc.sh status"
+    chdir: "{{ runner_dir }}"
+  register: runner_svc_status
+  changed_when: false
+  failed_when: false
+
+- name: Afficher l'état
+  ansible.builtin.debug:
+    msg: "{{ runner_svc_status.stdout_lines | default([]) | select('search', 'active|run|Active') | list }}"

@@ -1,0 +1,14 @@
+---
+# (Re)génère l'unité driver depuis ups.conf (enumerator), puis redémarre upsd et
+# upsmon, dans l'ordre. failed_when:false : l'enumerator peut être absent/nommé
+# autrement selon la version — la vérif `upsc` côté tâches tranche au final.
+- name: Recharger NUT
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+    daemon_reload: true
+  loop:
+    - nut-driver-enumerator.service
+    - nut-server.service
+    - nut-monitor.service
+  failed_when: false

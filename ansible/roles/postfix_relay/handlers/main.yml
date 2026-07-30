@@ -1,0 +1,5 @@
+---
+- name: Redémarrer Postfix
+  ansible.builtin.systemd:
+    name: postfix
+    state: restarted

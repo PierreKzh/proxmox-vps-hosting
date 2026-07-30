@@ -1,0 +1,35 @@
+---
+# ===========================================================================
+# Rôle pikvm — configuration SYSTÈME du PiKVM (Arch Linux ARM).
+#
+# Ce rôle fait, POUR CET OS PARTICULIER, l'équivalent des rôles Debian
+# base + dns + updates + ssh (tasks/base.yml, dns.yml, updates.yml, ssh.yml),
+# PLUS le mot de passe de l'application web PiKVM (tasks/password.yml, kvmd).
+# On ne réutilise pas les rôles Debian : ils sont hard-codés apt/NetworkManager
+# et ne conviennent pas au couple pacman + rootfs read-only du PiKVM.
+#
+# ⚠️ Suppose le rootfs déjà remonté en écriture par le playbook pikvm.yml
+#    (enveloppe rw → … → ro).
+# ===========================================================================
+
+# --- Mot de passe de l'app web PiKVM (kvmd-htpasswd) -------------------------
+# Utilisateur de l'interface web PiKVM (défaut usine : admin).
+pikvm_web_user: "admin"
+# Nouveau mot de passe de l'app web. VIDE = on n'y touche pas.
+# Valeur réelle : secret SOPS `pikvm_web_password` (surcharge ce défaut).
+pikvm_web_password: ""
+
+# --- base : fuseau horaire + clavier de la console --------------------------
+pikvm_timezone: "{{ system_timezone | default('Europe/Paris') }}"
+pikvm_console_keymap: "{{ console_keymap | default('fr') }}"
+
+# --- ssh --------------------------------------------------------------------
+# L'utilisateur Ansible EST root → root par CLÉ (prohibit-password), sinon lockout.
+pikvm_ssh_permit_root_login: "prohibit-password"
+pikvm_ssh_password_authentication: "no"
+
+# --- updates ----------------------------------------------------------------
+# Lancer `pacman -Syu` pendant le run ? Défaut PRUDENT (false) : mettre à jour l'OS
+# PiKVM est sensible (souvent un reboot, parfois des changements kvmd). Passer à
+# true explicitement quand on veut faire la montée de version.
+pikvm_upgrade: false

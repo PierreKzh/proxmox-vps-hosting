@@ -1,0 +1,7 @@
+---
+# Résolveurs DNS (ordre = priorité). Surchargé par variables/vars.yml (dns_servers).
+# glibc (/etc/resolv.conf) n'utilise que les 3 premiers ; systemd-resolved tous.
+dns_servers:
+  - 9.9.9.9            # Quad9
+  - 149.112.112.112    # Quad9 secondaire
+  - 1.1.1.1            # Cloudflare (secours)

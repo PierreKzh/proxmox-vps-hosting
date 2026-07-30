@@ -1,0 +1,21 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Interfaces de zone du pare-feu (hors cloud-init) : trunks DMZ/tenants + une
+# passerelle par zone DMZ (sous-interface eth2.<vlan>). Idempotent.
+set -eu
+
+DMZ_TRUNK="{{ firewall_dmz_interface }}"
+TENANTS_TRUNK="{{ firewall_tenants_interface }}"
+
+vlan_gw() {  # $1 = trunk ; $2 = vlan ; $3 = cidr passerelle -> (re)pose trunk.vlan
+  local dev="$1.$2"
+  ip link show "$dev" >/dev/null 2>&1 || ip link add link "$1" name "$dev" type vlan id "$2"
+  ip link set "$dev" up
+  ip addr replace "$3" dev "$dev"
+}
+
+ip link set "$DMZ_TRUNK" up        # trunk DMZ : pas d'IP (les passerelles sont sur les VLAN)
+{% for name, z in firewall_dmz_zones.items() %}
+vlan_gw "$DMZ_TRUNK" "{{ z.vlan }}" "{{ z.gateway_ip }}/{{ z.subnet | regex_replace('^.*/', '') }}"   # zone {{ name }}
+{% endfor %}
+ip link set "$TENANTS_TRUNK" up    # trunk tenants : VLAN par client posés par le broker tenant-vlan

@@ -1,0 +1,36 @@
+---
+# Bootstrap complet du nœud Proxmox VE + son scope PVE (PROD). Importé par prod.yml.
+#   ansible-playbook playbooks/proxmox.yml -e @variables/env/prod.yml [--ask-pass]
+#
+# Le rôle « proxmox » (create) = NODE FIXE (dépôts/ZFS/datastores/token API/WoL,
+# idempotent add-only) + SCOPE de l'env (pool/user/tokens/templates/ACL). Les rôles OS
+# (base/dns/ssh/nut/mail_client/supervision) durcissent le nœud PHYSIQUE partagé : ils
+# ne concernent QUE prod (preprod n'importe PAS ce playbook — il joue seulement le rôle
+# proxmox, cf. preprod.yml ; les secrets nœud nut/mail sont d'ailleurs prod-only).
+# Le TEARDOWN du scope est un playbook séparé : playbooks/proxmox_delete.yml.
+- name: Nœud Proxmox — durcissement OS + node fixe + scope de l'env
+  hosts: pve
+  become: false          # connexion déjà en root@pam
+
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      no_log: true
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+    - name: Vérifier qu'on est bien sur un nœud Proxmox
+      ansible.builtin.command: pveversion
+      changed_when: false
+
+  roles:
+    - base
+    - dns
+    - updates          # unattended-upgrades sécu-only, reboot MANUEL (cf. host_vars/pve)
+    - proxmox          # create (défaut) : node fixe idempotent + scope de l'env
+    - ssh
+    - nut
+    - mail_client
+    - supervision

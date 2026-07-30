@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Mise à jour DNS (dynamic DNS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ dyndns_dir }}/dyndns-update.sh

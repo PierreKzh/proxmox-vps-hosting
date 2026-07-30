@@ -1,0 +1,32 @@
+---
+# Rôle nut : surveille l'onduleur Eaton (USB) sur le PVE et déclenche l'arrêt
+# propre du host sur batterie basse. Mode standalone (1 machine, onduleur local).
+
+nut_ups_name: "eaton"            # nom logique (apparaît dans `upsc <nom>`)
+nut_ups_driver: "usbhid-ups"     # onduleurs USB HID (Eaton/MGE 0463:ffff détecté)
+nut_ups_port: "auto"             # auto-détection du 1er onduleur HID USB
+nut_ups_vendorid: "0463"         # MGE/Eaton (cf. lsusb) — filtre de sécurité
+nut_ups_desc: "Eaton USB (PVE)"
+
+nut_mode: "standalone"           # 1 machine surveillant son onduleur USB local
+nut_monitor_user: "upsmon"       # compte de monitoring (mdp dans variables/env/secrets.<env>.sops.yml)
+nut_min_supplies: 1              # nb d'alimentations requises (1 onduleur)
+
+# Commande d'arrêt déclenchée quand l'onduleur passe "OB LB" (batterie basse) :
+# Proxmox éteint VM/CT puis le host s'arrête.
+nut_shutdown_cmd: "/sbin/shutdown -h +0"
+
+# --- Notifications par mail (via le rôle mail_client : root -> alerte -> relais) ---
+nut_notify_to: "root"                  # alias root du PVE -> adresse d'alerte
+nut_notify_script: "/etc/nut/notify.sh"
+# Évènements upsmon qui déclenchent un mail (EXEC).
+nut_notify_events:
+  - ONLINE      # retour du secteur
+  - ONBATT      # coupure : passage sur batterie
+  - LOWBATT     # batterie basse : arrêt imminent
+  - FSD         # arrêt forcé déclenché
+  - COMMOK      # communication onduleur rétablie
+  - COMMBAD     # communication onduleur perdue
+  - NOCOMM      # onduleur injoignable
+  - SHUTDOWN    # arrêt en cours
+  - REPLBATT    # batterie à remplacer

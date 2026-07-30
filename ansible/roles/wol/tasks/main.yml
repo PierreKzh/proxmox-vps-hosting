@@ -1,0 +1,24 @@
+---
+# Prépare le PiKVM (Arch) à émettre un magic packet (Wake-on-LAN) vers le PVE.
+
+- name: Vérifier que la MAC du PVE est renseignée
+  ansible.builtin.assert:
+    that:
+      - wol_pve_mac | length > 0
+      - wol_pve_mac is match('^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$')
+    fail_msg: >-
+      wol_pve_mac doit être une adresse MAC valide (aa:bb:cc:dd:ee:ff).
+      Renseigne-la dans variables/vars.yml.
+
+- name: Installer wol (pacman — envoi de magic packet)
+  community.general.pacman:
+    name: wol
+    state: present
+
+- name: Déposer le script de réveil du PVE
+  ansible.builtin.template:
+    src: wake-pve.sh.j2
+    dest: "{{ wol_script_path }}"
+    owner: "{{ wol_script_owner }}"
+    group: "{{ wol_script_owner }}"
+    mode: "0750"

@@ -1,0 +1,40 @@
+---
+# ===========================================================================
+# VM reverse-proxy (DMZ). Façade HTTP(S) des tenants : reçoit 80/443 (DNAT par le
+# fw), route par domaine (nginx, passthrough TLS) vers la VM tenant. Le mapping
+# domaine->backend et l'ouverture des flux revproxy->tenant sont DYNAMIQUES (posés
+# par le runner via les brokers) ; ici seulement le STATIQUE (DNAT 80/443 + accès
+# du runner au broker).
+# ===========================================================================
+
+# Sudo avec mot de passe : mdp de 'debian' (cloud-init). Secret dans SOPS.
+ansible_become_password: "{{ revproxy_password | default(omit) }}"
+
+# NB : le flux « runner -> revproxy:22 » (accès au broker) est déclaré côté RUNNER
+# (host_vars/runner.yml), comme tous les flux que le runner initie.
+
+# DNAT 80/443 arrivant sur la patte HOME du fw -> revproxy. Le trafic DNAT'é est
+# accepté en forward par la règle « ct status dnat accept » du socle (pas de règle
+# forward dédiée). Pas de masquerade : conntrack inverse le DNAT au retour (passerelle
+# = le fw). Actif dans TOUS les envs — la différence est la SOURCE du trafic :
+#   - prod    : le fw (.152) reçoit l'Internet (DNAT box) -> webui exposée publiquement.
+#   - preprod : le fw (.153) est sur le LAN home -> webui joignable depuis le home
+#     (http(s)://192.168.50.153), MAIS pas d'Internet (aucun port-forward box vers .153).
+# L'exposition Internet = expose_public (box + cert Let's Encrypt) ; ici on ne fait
+# que router 80/443 de la patte home vers le revproxy, ce qui vaut pour les deux.
+exposed_nat:
+  - type: dnat
+    iif: home
+    proto: tcp
+    dport: [80, 443]
+    to: "{{ machines.revproxy.host }}"
+
+# Flux que le revproxy INITIE : il termine le TLS de la WebUI puis proxy vers le front
+# (DMZ -> DMZ ; sinon droppé par la règle d'isolation DMZ). Déclaré côté initiateur.
+exposed_flows:
+  - chain: forward
+    saddr: "{{ machines.revproxy.host }}"
+    daddr: "{{ machines.webui_front.host }}"
+    proto: tcp
+    dport: "{{ webui.front_port }}"
+    comment: "revproxy -> front WebUI (TLS terminé au revproxy)"

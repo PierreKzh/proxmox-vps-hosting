@@ -1,0 +1,18 @@
+# {{ ansible_managed }}
+# Terminaison TLS LOCALE de la WebUI : le stream (:443) route le SNI de ce domaine
+# vers ce serveur 127.0.0.1:{{ revproxy_webui_tls_port }}, qui déchiffre et proxy vers
+# le front en DMZ. Déposé par le rôle UNE FOIS le cert Let's Encrypt obtenu (include
+# glob dans nginx.conf -> nginx démarre même si ce fichier est absent).
+server {
+    listen 127.0.0.1:{{ revproxy_webui_tls_port }} ssl;
+    server_name {{ revproxy_webui_domain }};
+    ssl_certificate     /etc/letsencrypt/live/{{ revproxy_webui_domain }}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/{{ revproxy_webui_domain }}/privkey.pem;
+    location / {
+        proxy_pass http://{{ revproxy_webui_backend }};
+        # Transmet l'upgrade WebSocket (console noVNC) ; proxy_http_version 1.1 est global.
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 3600s;   # une console reste ouverte longtemps sans trafic HTTP
+    }
+}

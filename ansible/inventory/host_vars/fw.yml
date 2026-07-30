@@ -1,0 +1,9 @@
+---
+# Variables propres à la VM pare-feu (le reste vient des defaults du rôle firewall,
+# qui dérivent de variables/vars.yml). Les flux sont déclarés par chaque hôte
+# (exposed_flows / exposed_nat / exposed_fw_routes) et composés par le rôle.
+
+
+# Sudo avec mot de passe : Ansible fournit le mdp de 'debian'. default(omit) =
+# pas d'erreur tant que les secrets SOPS ne sont pas chargés (1er pre_task).
+ansible_become_password: "{{ firewall_password | default(omit) }}"

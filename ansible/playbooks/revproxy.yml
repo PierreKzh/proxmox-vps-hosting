@@ -1,0 +1,31 @@
+---
+# Configure le reverse-proxy (DMZ) : nginx façade HTTP(S) des tenants (proxy :80 +
+# passthrough TLS :443) + broker piloté par le runner. Connexion via le pare-feu
+# (ProxyJump). Ses flux (DNAT 80/443, accès broker du runner) sont composés côté
+# pare-feu depuis host_vars/revproxy.yml.
+#   ansible-playbook playbooks/revproxy.yml
+#
+- name: Configurer le reverse-proxy (DMZ)
+  hosts: revproxy
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+      tags: [always]
+
+    - name: Récupérer les facts
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - revproxy

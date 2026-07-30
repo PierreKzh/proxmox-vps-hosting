@@ -1,0 +1,20 @@
+---
+# Rôle postfix_relay : Postfix en smarthost sur le LXC 'mail'. Reçoit le courrier
+# des hôtes internes (mynetworks) et le pousse, authentifié + TLS, vers le SMTP
+# externe (Gmail). Valeurs : variables/vars.yml (mail_relay) + variables/env/secrets.<env>.sops.yml (smtp_password).
+
+postfix_relay_smtp_host: "{{ mail_relay.smtp_host }}"
+postfix_relay_smtp_port: "{{ mail_relay.smtp_port }}"
+postfix_relay_smtp_user: "{{ mail_relay.smtp_user }}"
+# Gmail impose un expéditeur = compte authentifié -> on réécrit tout vers lui.
+postfix_relay_from: "{{ mail_relay.smtp_user }}"
+
+# Réseaux internes autorisés à relayer (le pare-feu reste le gardien d'accès réel).
+postfix_relay_mynetworks: "127.0.0.0/8 {{ networks.home.subnet }} {{ networks.infra.subnet }}"
+
+postfix_relay_myhostname: "mail.example.lan"
+
+# Mail de TEST en fin de build (vérifie le chemin relais -> SMTP externe). Envoyé
+# à l'adresse d'alerte commune. Mettre à false pour ne pas en envoyer à chaque run.
+postfix_relay_send_test: true
+postfix_relay_test_to: "{{ mail_relay.alert_to }}"

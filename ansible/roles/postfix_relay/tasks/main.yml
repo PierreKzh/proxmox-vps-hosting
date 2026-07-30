@@ -1,0 +1,107 @@
+---
+# Configure Postfix en smarthost vers le SMTP externe (Gmail).
+
+- name: Installer Postfix + modules SASL
+  ansible.builtin.apt:
+    name:
+      - postfix
+      - libsasl2-modules
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: pr_apt
+  until: pr_apt is succeeded
+  retries: 5
+  delay: 10
+
+- name: main.cf — configuration du relais
+  ansible.builtin.copy:
+    dest: /etc/postfix/main.cf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle postfix_relay)
+      compatibility_level = 3.6
+      myhostname = {{ postfix_relay_myhostname }}
+      myorigin = $myhostname
+      mydestination =
+      inet_interfaces = all
+      inet_protocols = ipv4
+      mynetworks = {{ postfix_relay_mynetworks }}
+      relayhost = [{{ postfix_relay_smtp_host }}]:{{ postfix_relay_smtp_port }}
+
+      # --- Auth SASL vers le SMTP externe ---
+      smtp_sasl_auth_enable = yes
+      smtp_sasl_password_maps = texthash:/etc/postfix/sasl_passwd
+      smtp_sasl_security_options = noanonymous
+      smtp_sasl_tls_security_options = noanonymous
+
+      # --- TLS (STARTTLS obligatoire vers le relais externe) ---
+      smtp_tls_security_level = encrypt
+      smtp_tls_CApath = /etc/ssl/certs
+
+      # --- Réécriture de l'expéditeur vers le compte authentifié (exigé par Gmail) ---
+      sender_canonical_classes = envelope_sender, header_sender
+      sender_canonical_maps = regexp:/etc/postfix/sender_canonical
+
+      # --- Anti open-relay : on n'accepte de relayer que depuis mynetworks ---
+      smtpd_relay_restrictions = permit_mynetworks, reject_unauth_destination
+  notify: Redémarrer Postfix
+
+- name: sasl_passwd — identifiants du SMTP externe
+  ansible.builtin.copy:
+    dest: /etc/postfix/sasl_passwd
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      [{{ postfix_relay_smtp_host }}]:{{ postfix_relay_smtp_port }} {{ postfix_relay_smtp_user }}:{{ smtp_password }}
+  no_log: true
+  notify: Redémarrer Postfix
+
+- name: sender_canonical — tout expéditeur réécrit vers le compte Gmail
+  ansible.builtin.copy:
+    dest: /etc/postfix/sender_canonical
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible : tout expéditeur -> {{ postfix_relay_from }}
+      /.+/    {{ postfix_relay_from }}
+  notify: Redémarrer Postfix
+
+- name: Appliquer la conf (postmap + restart)
+  ansible.builtin.meta: flush_handlers
+
+- name: Activer et démarrer Postfix
+  ansible.builtin.systemd:
+    name: postfix
+    enabled: true
+    state: started
+
+# Vérification : on pousse un mail de test À TRAVERS le relais (sendmail -> Postfix
+# -> SMTP externe). Reçu dans la boîte d'alerte = le relais fonctionne.
+- name: Envoyer un mail de test (vérification du relais)
+  ansible.builtin.shell: |
+    {
+      echo "To: {{ postfix_relay_test_to }}"
+      echo "Subject: [$(hostname)] relais mail OK"
+      echo ""
+      echo "Test du relais Postfix (smarthost -> {{ postfix_relay_smtp_host }})."
+      echo "Hote : $(hostname)"
+      echo "Date : $(date)"
+      echo ""
+      echo "Si tu recois ce message, le relais fonctionne."
+    } | /usr/sbin/sendmail -t
+  args:
+    executable: /bin/bash
+  changed_when: true
+  when: postfix_relay_send_test | bool
+  tags: [test_mail]
+
+- name: Rappel — mail de test envoyé
+  ansible.builtin.debug:
+    msg: "Mail de test poussé vers {{ postfix_relay_test_to }} (vérifie ta boîte / le spam)."
+  when: postfix_relay_send_test | bool
+  tags: [test_mail]

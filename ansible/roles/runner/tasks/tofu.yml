@@ -1,0 +1,151 @@
+---
+# Dépose le CODE OpenTofu tenant sur le runner. Il vit côté homelab (versionné
+# avec l'infra : roles/runner/files/opentofu/) ; vps-tenants ne contient que
+# tenants.yml + le state. Le workflow l'exécute avec « tofu -chdir=... », l'état
+# et la donnée venant du checkout vps-tenants. Copie NON destructive : laisse en
+# place credentials.auto.tfvars (déposé par token.yml).
+- name: Créer le dossier du code tofu tenant
+  ansible.builtin.file:
+    path: "{{ tenant_tofu_dir }}"
+    state: directory
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0755"
+
+- name: Déposer le code OpenTofu tenant (.tf + catalogue d'exemple UNIQUEMENT)
+  # NE PAS copier .terraform/ : c'est un artefact local ; le copier déposerait le
+  # binaire du provider en 0644 (non exécutable) -> « fork/exec ... permission
+  # denied » à l'apply. Sur le runner, c'est « tofu init » qui télécharge le
+  # provider (exécutable). On ne pousse donc que le code source.
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ tenant_tofu_dir }}/{{ item | basename }}"
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0644"
+  with_fileglob:
+    - opentofu/*.tf
+    - opentofu/*.yml
+
+# Profil réseau tenant de l'ENV (source : networks.tenants), auto-chargé par tofu
+# (*.auto.tfvars). vlan_base + préfixe subnet DISTINCTS prod/preprod -> le tofu tenant
+# tague les bons VLAN et valide les bons subnets (pas de collision sur le PVE partagé).
+- name: Déposer le profil réseau tenant (tenant-net.auto.tfvars)
+  ansible.builtin.copy:
+    dest: "{{ tenant_tofu_dir }}/tenant-net.auto.tfvars"
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle runner). Ne pas éditer à la main.
+      tenant_env           = "{{ env | default('prod') }}"
+      tenant_pool          = "{{ tenant_token_pool }}"
+      tenant_public_ip     = "{{ machines.fw.host }}"
+      tenant_vlan_base     = {{ networks.tenants.vlan_base }}
+      tenant_subnet_prefix = "{{ networks.tenants.supernet.split('.')[0:2] | join('.') }}"
+      # Bridge tenants PAR ENV (prod vmbr3, preprod vmbr6) : la VM tenant DOIT être sur le
+      # même bridge que la patte net3 du fw de l'env (sinon VM et passerelle sur 2 bridges
+      # distincts -> aucune connectivité). Le token n'a SDN.Use que sur CE bridge.
+      tenant_bridge        = "{{ bridges.tenants }}"
+      # Snippets cloud-init tenant PAR ENV (suffixés sauf prod) : chaque env référence
+      # les siens (déposés par le tofu plateforme de l'env dans local:snippets/).
+      tenant_keyonly_vendor_id = "local:snippets/tenant-keyonly{{ '' if (env | default('prod')) == 'prod' else '-' + env }}.yaml"
+      tenant_pwauth_vendor_id  = "local:snippets/tenant-pwauth{{ '' if (env | default('prod')) == 'prod' else '-' + env }}.yaml"
+
+# La LOGIQUE du runner vit ici (figée, versionnée dans proxmox-vps-hosting), pas dans le
+# repo tenant. Le workflow vps-tenants ne fait que l'appeler.
+- name: Déposer le réconciliateur tenant
+  ansible.builtin.template:
+    src: tenant-reconcile.j2
+    dest: /usr/local/bin/tenant-reconcile
+    owner: root
+    group: root
+    mode: "0755"
+
+# --- Déchiffrement des mots de passe VM (age) ------------------------------
+# Le back chiffre les mots de passe (recipient public) ; le runner les déchiffre au
+# reconcile avec la clé privée ci-dessous. age + PyYAML requis (script de déchiffrement).
+- name: Installer age + PyYAML (déchiffrement des mots de passe VM)
+  ansible.builtin.apt:
+    name: [age, python3-yaml]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Déposer la clé privée age (déchiffrement des mots de passe VM)
+  ansible.builtin.copy:
+    content: "{{ password_age_key }}\n"
+    dest: "{{ tenant_password_age_key_file }}"
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0600"
+  no_log: true
+  when: password_age_key is defined
+
+- name: Déposer le script de déchiffrement des mots de passe VM
+  ansible.builtin.template:
+    src: tenant-decrypt-passwords.j2
+    dest: /usr/local/bin/tenant-decrypt-passwords
+    owner: root
+    group: root
+    mode: "0755"
+
+# Garde consultée par le reconcile AVANT `tofu apply` : détecte une sauvegarde/
+# restauration tenant en cours (lock PVE) et fait sauter le cycle pour ne PAS
+# re-cloner vierge une VM en cours de qmrestore (sinon la restauration est écrasée).
+- name: Déposer la garde « sauvegarde/restauration en cours »
+  ansible.builtin.template:
+    src: tenant-backup-in-progress.j2
+    dest: /usr/local/bin/tenant-backup-in-progress
+    owner: root
+    group: root
+    mode: "0755"
+
+# Clé privée d'accès aux BROKERS du fw (forced-command -> dispatcher tenant-broker).
+# L'agent (actions) la lit pour invoquer tenant-vlan / tenant-netrules en fin de
+# réconciliation. La clé publique est posée côté fw par le rôle firewall.
+- name: Déposer la clé privée d'accès aux brokers du pare-feu
+  ansible.builtin.copy:
+    content: "{{ fw_broker_private_key | trim }}\n"   # newline final OBLIGATOIRE (OpenSSH)
+    dest: "{{ fw_broker_key_file }}"
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0600"
+  no_log: true
+
+# --- Réconciliation périodique (timer autonome) ----------------------------
+- name: Déposer la deploy key vps-tenants (clone/push du state, scope = ce repo)
+  ansible.builtin.copy:
+    content: "{{ tenants_deploy_key | trim }}\n"   # newline final OBLIGATOIRE (OpenSSH)
+    dest: "{{ tenant_deploy_key_file }}"
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0600"
+  no_log: true
+  when: tenants_deploy_key is defined
+
+- name: Déposer le wrapper de réconciliation autonome
+  ansible.builtin.template:
+    src: tenant-reconcile-timer.sh.j2
+    dest: /usr/local/bin/tenant-reconcile-timer
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Déployer le service + timer de réconciliation
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - tenant-reconcile.service
+    - tenant-reconcile.timer
+
+- name: Activer le timer de réconciliation
+  ansible.builtin.systemd:
+    name: tenant-reconcile.timer
+    state: started
+    enabled: true
+    daemon_reload: true

@@ -1,0 +1,21 @@
+# Fins de ligne : tout le dépôt est exécuté sous Linux (WSL / Proxmox / VM).
+# On force LF partout pour éviter qu'un checkout Windows (core.autocrlf) ne
+# réintroduise des CRLF — un `#!/usr/bin/env bash\r` casse l'exécution et les
+# templates .j2 généreraient des fichiers de conf avec des \r.
+* text=auto eol=lf
+
+# Scripts et fichiers de conf : LF strict (sécurité explicite).
+*.sh    text eol=lf
+*.j2    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.tf    text eol=lf
+*.cfg   text eol=lf
+*.hcl   text eol=lf
+*.md    text eol=lf
+
+# Fichiers binaires : aucune conversion de fins de ligne.
+*.png   binary
+*.jpg   binary
+*.qcow2 binary
+*.zst   binary

@@ -1,0 +1,16 @@
+---
+# WebUI front (DMZ, zone webui VLAN 31). Web/OAuth/sessions, AUCUN secret durable.
+# Ne joint QUE le back (API interne) ; le revproxy l'expose en HTTPS (terminaison TLS).
+
+ansible_become_password: "{{ webui_front_password | default(omit) }}"
+
+# Flux pare-feu (modèle PULL). Le front INITIE l'appel API vers le back -> déclaré ici.
+# PAS de iifname : le front est sur eth2.31 (sous-interface VLAN) ; le couple
+# saddr (front) + daddr (back) borne la règle. Évaluée AVANT le drop DMZ->infra.
+exposed_flows:
+  - chain: forward
+    saddr: "{{ machines.webui_front.host }}"
+    daddr: "{{ machines.webui_back.host }}"
+    proto: tcp
+    dport: "{{ webui.api_port }}"
+    comment: "webui front -> back (API interne)"

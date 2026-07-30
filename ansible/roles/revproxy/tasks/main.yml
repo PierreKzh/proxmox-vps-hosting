@@ -1,0 +1,149 @@
+---
+# Rôle revproxy — nginx façade tenants (proxy HTTP :80 + passthrough TLS :443) +
+# broker piloté par le runner (mapping domaine->backend). Machine NEUVE à chaque
+# build : aucune gestion d'historique.
+
+- name: Installer nginx (module stream) + certbot (cert WebUI)
+  ansible.builtin.apt:
+    name: [nginx-full, certbot]   # nginx-full : ngx_stream + ssl_preread (passthrough)
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Créer les dossiers de conf générée (vhosts + map SNI) + webroot ACME
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ revproxy_http_dir }}"
+    - "{{ revproxy_stream_dir }}"
+    - "{{ revproxy_acme_webroot }}"
+    - "{{ revproxy_webui_tls_dir }}"
+
+- name: Déployer nginx.conf (http + stream)
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/nginx.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: nginx -t -c %s
+  notify: Recharger nginx
+
+- name: Déployer les brokers (sync + dispatcher)
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ revproxy_broker_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - revproxy-sync
+    - revproxy-broker
+
+# authorized_keys verrouillée sur le dispatcher : le runner ne peut lancer QUE
+# revproxy-broker (qui route vers revproxy-sync).
+- name: Autoriser la clé broker du runner (forced-command -> dispatcher)
+  ansible.posix.authorized_key:
+    user: "{{ revproxy_broker_user }}"
+    key: "{{ revproxy_runner_broker_pubkey }}"
+    key_options: 'command="{{ revproxy_broker_dir }}/revproxy-broker",no-port-forwarding,no-x11-forwarding,no-agent-forwarding,no-pty'
+    exclusive: false
+  when: revproxy_runner_broker_pubkey | length > 0
+
+- name: Autoriser le runner à invoquer le broker (sudo NOPASSWD scopé)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/runner-revproxy
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+    content: |
+      {{ revproxy_broker_user }} ALL=(root) NOPASSWD: {{ revproxy_broker_dir }}/revproxy-sync
+
+- name: Activer et démarrer nginx
+  ansible.builtin.systemd:
+    name: nginx
+    state: started
+    enabled: true
+
+# CRUCIAL avant l'émission du cert : appliquer MAINTENANT la conf nginx (handler
+# « Recharger nginx » notifié plus haut). Sinon il ne tournerait qu'en FIN de play,
+# APRÈS certbot : nginx servirait encore le site apt par défaut (/var/www/html) et le
+# challenge http-01 (/.well-known/acme-challenge/ sur le webroot) renverrait 404 ->
+# « Invalid response ... 404 » côté Let's Encrypt. On force donc le reload ici.
+- name: Appliquer la conf nginx avant l'émission du cert (flush du reload)
+  ansible.builtin.meta: flush_handlers
+
+# --- Cert HTTPS WebUI : émission Let's Encrypt (http-01 webroot) INTÉGRÉE au rôle ----
+# nginx (démarré ci-dessus) sert déjà le challenge ACME sur :80 pour ce domaine et
+# route le SNI :443 vers le terminateur local :8443. Il ne manque que le cert + le bloc
+# TLS : on les produit ici. Idempotent : certbot n'est rappelé que si le cert est absent
+# (le renouvellement est assuré par le timer certbot du paquet, via le deploy-hook).
+- name: Cert WebUI déjà présent ?
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ revproxy_webui_domain }}/fullchain.pem"
+  register: revproxy_webui_cert
+
+# ATTENTION limite Let's Encrypt : 5 échecs de VALIDATION / heure / domaine. On borne
+# les essais. Un échec = DNS du domaine pas encore propre OU :80 non routé depuis
+# Internet (DNAT fw) -> corriger la cause puis relancer ce playbook (idempotent).
+# Exposée (prod) : cert Let's Encrypt (http-01). Non exposée (preprod, expose_public
+# false) : http-01 impossible (pas de :80 routé depuis Internet) -> cert AUTO-SIGNÉ,
+# posé au même chemin que le live LE pour que le template TLS reste inchangé. L'accès
+# preprod se fait par le VPN admin (avertissement navigateur assumé).
+- name: Émettre le cert Let's Encrypt de la WebUI (http-01 webroot)
+  ansible.builtin.command:
+    cmd: >-
+      certbot certonly --webroot -w {{ revproxy_acme_webroot }}
+      -d {{ revproxy_webui_domain }}
+      --email {{ revproxy_certbot_email }} --agree-tos --non-interactive
+      --deploy-hook "systemctl reload nginx"
+  register: revproxy_certbot
+  retries: 2
+  delay: 30
+  until: revproxy_certbot.rc == 0
+  when: not revproxy_webui_cert.stat.exists and (expose_public | default(true))
+  changed_when: true
+
+- name: Cert auto-signé WebUI (preprod / non exposé)
+  when: not revproxy_webui_cert.stat.exists and not (expose_public | default(true))
+  block:
+    - name: Dossier du cert auto-signé (chemin live LE, réutilisé par le template)
+      ansible.builtin.file:
+        path: "/etc/letsencrypt/live/{{ revproxy_webui_domain }}"
+        state: directory
+        mode: "0755"
+    - name: Générer le cert auto-signé (fullchain.pem + privkey.pem)
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3650
+          -keyout /etc/letsencrypt/live/{{ revproxy_webui_domain }}/privkey.pem
+          -out /etc/letsencrypt/live/{{ revproxy_webui_domain }}/fullchain.pem
+          -subj "/CN={{ revproxy_webui_domain }}"
+        creates: "/etc/letsencrypt/live/{{ revproxy_webui_domain }}/fullchain.pem"
+
+- name: Cert WebUI présent (après émission éventuelle) ?
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ revproxy_webui_domain }}/fullchain.pem"
+  register: revproxy_webui_cert_now
+
+- name: Poser le bloc de terminaison TLS WebUI (:8443 -> front DMZ)
+  ansible.builtin.template:
+    src: webui-tls.conf.j2
+    dest: "{{ revproxy_webui_tls_dir }}/webui.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  when: revproxy_webui_cert_now.stat.exists
+  notify: Recharger nginx
+
+- name: Renouvellement automatique du cert (timer certbot du paquet)
+  ansible.builtin.systemd:
+    name: certbot.timer
+    enabled: true
+    state: started
+  when: expose_public | default(true)   # LE seulement si exposé (preprod : auto-signé, pas de renouvellement)

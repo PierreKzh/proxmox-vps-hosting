@@ -1,0 +1,19 @@
+---
+# Variables propres au nœud Proxmox (le reste = defaults de roles/proxmox).
+
+# Pas de VM sur le disque système : on garde 'local' pour ISO + snippets cloud-init
+# + import d'images + templates LXC (tous téléchargés par OpenTofu). Surcharge le
+# défaut "iso".
+proxmox_local_content: "iso,snippets,import,vztmpl"
+
+# Utilisateur Ansible = root@pam → root DOIT pouvoir se connecter par clé.
+ssh_permit_root_login: "prohibit-password"
+
+# Mises à jour (rôle updates) — le PVE est l'HYPERVISEUR partagé :
+#   - pas d'upgrade one-shot ici (ses upgrades sont gouvernés par node.yml) ;
+#   - patchs de sécurité auto (Debian-Security) mais SANS reboot auto : on
+#     redémarre l'hôte physique à la main, en connaissance de cause ;
+#   - compte-rendu par mail (le PVE a le rôle mail_client → root relayé).
+updates_apply_now: false
+updates_unattended_reboot: false
+updates_unattended_mail: "root"

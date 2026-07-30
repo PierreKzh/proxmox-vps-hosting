@@ -1,0 +1,25 @@
+# =============================================================================
+# Règles de chiffrement SOPS — une clé age DISTINCTE par environnement.
+# Compromettre la clé preprod n'expose pas la prod (et inversement).
+#
+# Clés PRIVÉES : ~/.config/sops/age/keys.txt (opérateur) + sauvegarde KeePass.
+# AUCUNE machine déployée ne déchiffre : seul l'opérateur (deploy.sh + ansible),
+# via « sops -d » — qui n'utilise PAS ces règles (elles ne servent qu'à la
+# CRÉATION d'un fichier chiffré). L'ÉDITION d'un fichier existant réutilise les
+# recipients de ses propres métadonnées, indépendamment de ce fichier.
+#
+# ⚠️  Rotation de clé : NE PAS se fier à « sops updatekeys » sur ce dépôt (sur le
+#     montage /mnt/c en WSL, la lecture de ce fichier peut être incohérente). Pour
+#     re-chiffrer un fichier vers une clé, faire depuis un dossier SANS .sops.yaml
+#     (ex. /dev/shm) :
+#       sops -d  fichier.sops.yml > /dev/shm/p.yml
+#       sops -e --age <PUBKEY> --input-type yaml --output-type yaml /dev/shm/p.yml > fichier.sops.yml
+#       rm /dev/shm/p.yml   # puis vérifier « recipient: » et « sops -d »
+# =============================================================================
+creation_rules:
+  # preprod AVANT prod (les deux regex sont disjointes, mais on garde l'ordre du
+  # plus spécifique au plus générique par prudence).
+  - path_regex: secrets\.preprod\.sops\.ya?ml$
+    age: "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  - path_regex: secrets\.prod\.sops\.ya?ml$
+    age: "age1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"

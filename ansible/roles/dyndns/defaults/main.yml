@@ -1,0 +1,12 @@
+---
+# Rôle dyndns : met à jour périodiquement l'IP du domaine DNS (dynamic DNS de toute
+# l'infra : WebUI exposée + endpoint VPN). Ses NS doivent répondre au CAA -> Let's Encrypt valide.
+dyndns_domain: "{{ webui.public_host }}"   # cloud.example.com (= hôte public plateforme)
+dyndns_token: ""                            # token du fournisseur DNS — secret (variables/env/secrets.<env>.sops.yml)
+
+# URLs du fournisseur (protocole dyndns2, token dans l'en-tête Authorization) : À RENSEIGNER.
+dyndns_checkip_url: "https://checkip.dns-provider.example/"   # renvoie l'IPv4 publique en texte
+dyndns_update_url: "https://update.dns-provider.example/"
+
+dyndns_dir: "/opt/dyndns"
+dyndns_interval: "5min"   # fréquence du timer systemd (OnUnitActiveSec)

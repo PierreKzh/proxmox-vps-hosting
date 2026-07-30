@@ -1,0 +1,162 @@
+---
+# Configure NUT sur le PVE : driver usbhid-ups pour l'Eaton USB, upsd en écoute
+# locale, upsmon en "primary" qui arrête le host sur batterie basse.
+
+- name: Installer NUT (serveur + client)
+  ansible.builtin.apt:
+    name:
+      - nut-server
+      - nut-client
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: nut_apt
+  until: nut_apt is succeeded
+  retries: 5
+  delay: 10
+
+# L'onduleur peut avoir été branché AVANT l'install de NUT -> le périphérique USB
+# reste root:root et le driver (utilisateur nut) ne peut pas l'ouvrir ("Access
+# denied"). La règle udev livrée par NUT ne couvre pas ce 0463:ffff générique :
+# on pose la nôtre (accès groupe nut) et on l'applique sans débrancher l'onduleur.
+- name: Règle udev — accès USB de l'onduleur au groupe nut
+  ansible.builtin.copy:
+    dest: "/etc/udev/rules.d/99-nut-{{ nut_ups_name }}.rules"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle nut) : périphérique USB vendor {{ nut_ups_vendorid }} -> groupe nut.
+      SUBSYSTEM=="usb", ATTR{idVendor}=="{{ nut_ups_vendorid }}", GROUP="nut", MODE="0660"
+  register: nut_udev
+  notify: Recharger NUT
+
+- name: Recharger et appliquer les règles udev (sans replug de l'onduleur)
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - udevadm control --reload-rules
+    - "udevadm trigger --action=add --attr-match=idVendor={{ nut_ups_vendorid }}"
+  changed_when: false
+  when: nut_udev is changed
+
+- name: nut.conf — mode {{ nut_mode }}
+  ansible.builtin.copy:
+    dest: /etc/nut/nut.conf
+    owner: root
+    group: nut
+    mode: "0640"
+    content: |
+      # Géré par Ansible (rôle nut)
+      MODE={{ nut_mode }}
+  notify: Recharger NUT
+
+- name: ups.conf — définition de l'onduleur
+  ansible.builtin.copy:
+    dest: /etc/nut/ups.conf
+    owner: root
+    group: nut
+    mode: "0640"
+    content: |
+      # Géré par Ansible (rôle nut)
+      [{{ nut_ups_name }}]
+          driver = {{ nut_ups_driver }}
+          port = {{ nut_ups_port }}
+          vendorid = "{{ nut_ups_vendorid }}"
+          desc = "{{ nut_ups_desc }}"
+  notify: Recharger NUT
+
+- name: upsd.conf — écoute locale uniquement (pas de NUT réseau)
+  ansible.builtin.copy:
+    dest: /etc/nut/upsd.conf
+    owner: root
+    group: nut
+    mode: "0640"
+    content: |
+      # Géré par Ansible (rôle nut)
+      LISTEN 127.0.0.1 3493
+  notify: Recharger NUT
+
+- name: upsd.users — compte de monitoring
+  ansible.builtin.copy:
+    dest: /etc/nut/upsd.users
+    owner: root
+    group: nut
+    mode: "0640"
+    content: |
+      # Géré par Ansible (rôle nut)
+      [{{ nut_monitor_user }}]
+          password = {{ nut_monitor_password }}
+          upsmon primary
+  no_log: true
+  notify: Recharger NUT
+
+- name: Script de notification mail (upsmon -> sendmail)
+  ansible.builtin.copy:
+    dest: "{{ nut_notify_script }}"
+    owner: root
+    group: nut
+    mode: "0750"
+    content: |
+      #!/bin/sh
+      # Géré par Ansible (rôle nut). upsmon passe le message en $1 et le type
+      # d'évènement dans $NOTIFYTYPE. Envoi via sendmail (Postfix, toujours présent
+      # sur le PVE) -> alias root -> relais mail -> Gmail.
+      to="{{ nut_notify_to }}"
+      {
+        echo "To: $to"
+        echo "Subject: [Onduleur {{ nut_ups_name }}] $NOTIFYTYPE"
+        echo ""
+        echo "$1"
+        echo ""
+        echo "-- $(hostname) - $(date)"
+      } | /usr/sbin/sendmail -t
+  notify: Recharger NUT
+
+- name: upsmon.conf — surveillance + arrêt + notifications mail
+  ansible.builtin.copy:
+    dest: /etc/nut/upsmon.conf
+    owner: root
+    group: nut
+    mode: "0640"
+    content: |
+      # Géré par Ansible (rôle nut)
+      MONITOR {{ nut_ups_name }}@localhost 1 {{ nut_monitor_user }} {{ nut_monitor_password }} primary
+      MINSUPPLIES {{ nut_min_supplies }}
+      SHUTDOWNCMD "{{ nut_shutdown_cmd }}"
+      POLLFREQ 5
+      POLLFREQALERT 5
+      NOTIFYCMD "{{ nut_notify_script }}"
+      {% for ev in nut_notify_events %}
+      NOTIFYFLAG {{ ev }} SYSLOG+WALL+EXEC
+      {% endfor %}
+  no_log: true
+  notify: Recharger NUT
+
+# Applique la conf (driver + upsd + upsmon) avant la vérification ci-dessous.
+- name: Appliquer la conf NUT (handlers)
+  ansible.builtin.meta: flush_handlers
+
+- name: S'assurer que upsd et upsmon sont démarrés et activés au boot
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - nut-server.service
+    - nut-monitor.service
+
+- name: Lire l'état de l'onduleur (upsc)
+  ansible.builtin.command: "upsc {{ nut_ups_name }}@localhost"
+  register: nut_upsc
+  changed_when: false
+  failed_when: false
+  retries: 4
+  delay: 3
+  until: nut_upsc.rc == 0
+
+- name: État de l'onduleur
+  ansible.builtin.debug:
+    msg: >-
+      {{ (nut_upsc.stdout_lines | select('match', '^(ups.status|battery.charge|ups.model|driver.state)') | list)
+         if nut_upsc.rc == 0
+         else ['upsc KO (driver pas prêt ?) : ' ~ (nut_upsc.stderr | default('') | trim)] }}

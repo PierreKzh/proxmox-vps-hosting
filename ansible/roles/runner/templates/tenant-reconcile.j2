@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# Réconciliateur tenant — LOGIQUE FIGÉE, déployée par Ansible (rôle runner).
+# Applique l'état désiré (tenants.yml du checkout) sur Proxmox via le tofu déposé
+# dans {{ tenant_tofu_dir }}, puis re-committe le state chiffré.
+#
+# Le repo vps-tenants ne contient AUCUN code exécutable : son workflow ne fait
+# que DÉCLENCHER ce script. Toute la logique privilégiée vit ici, sur la machine,
+# versionnée dans proxmox-vps-hosting. Après l'apply, le runner appelle les BROKERS du fw
+# (capacités bornées) pour poser les passerelles VLAN et publier les ports.
+# ===========================================================================
+set -euo pipefail
+
+TOFU_DIR="{{ tenant_tofu_dir }}"
+WS="${GITHUB_WORKSPACE:-$PWD}"   # checkout vps-tenants = données (tenants.yml) + state
+BRANCH="{{ tenants_branch | default('main') }}"   # branche de l'ENV (prod: main ; preprod: preprod)
+
+# --- VERROU EXCLUSIF (anti-corruption du state) -----------------------------
+# Sérialise CE reconcile avec tout autre. systemd sérialise déjà timer-vs-timer
+# (service single-instance) et le concurrency group GHA fait GHA-vs-GHA ; le trou
+# restant = timer-vs-GHA (deux process « tenant-reconcile » distincts sur la VM).
+# flock est lié au FD 9 -> relâché par le noyau même si le script crashe (pas de
+# verrou fantôme). On ATTEND (bloquant borné) pour qu'un push GHA s'applique
+# vraiment au lieu de sauter ; au-delà du timeout, on abandonne proprement.
+exec 9>"{{ tenant_lock_file }}"
+if ! flock -w "{{ tenant_lock_timeout }}" 9; then
+  # Un AUTRE reconcile détient le verrou : il applique le même état désiré (tenants.yml),
+  # et le timer repassera. Ce n'est PAS une erreur -> on sort en SUCCÈS (sinon le job GHA
+  # « échoue » alors que tout est cohérent : faux positif). Sécurité du state préservée.
+  echo "==> verrou non obtenu après {{ tenant_lock_timeout }}s (un reconcile concurrent applique déjà l'état) — rien à faire." >&2
+  exit 0
+fi
+
+# --- REPARTIR DE LA DERNIÈRE VÉRITÉ DISTANTE (anti-conflit d'état) -----------
+# Sous le verrou, on resynchronise le workspace sur origin/main AVANT d'appliquer. Le
+# checkout GHA (fait au démarrage du job) — ou le clone du timer — peut être EN RETARD sur
+# un terraform.tfstate déjà poussé par un autre reconcile pendant l'attente du verrou.
+# Appliquer sur un state périmé puis pousser = REBASE CONFLIT sur terraform.tfstate (deux
+# réécritures du même fichier chiffré, non fusionnables). En repartant du dernier state
+# poussé, l'apply est incrémental et, le verrou étant tenu jusqu'au push, celui-ci est
+# fast-forward. (Même philosophie que store.py côté back : origin = vérité.)
+cd "$WS"
+git config user.name  "tenants-runner"
+git config user.email "runner@users.noreply.github.com"
+if git fetch origin "$BRANCH" -q; then
+  git reset --hard "origin/$BRANCH" -q
+else
+  echo "==> WARN: resync origin impossible (réseau ?) — on continue sur le checkout local." >&2
+fi
+
+# --- GARDE : ne pas écraser une SAUVEGARDE/RESTAURATION tenant en cours ------
+# Une restauration WebUI (qmrestore --force) détruit/réécrit brièvement la VM ; un
+# `tofu apply` pendant ce temps la re-clonerait VIERGE (la restauration serait perdue).
+# On DÉTECTE l'op via l'état PVE (lock de la VM / tâche qmrestore) et on REPORTE ce
+# cycle — le timer repassera dans la minute, une fois la restauration terminée. Le back
+# n'a aucun canal direct vers le runner : la coordination passe par le PVE (vu des deux).
+# Best-effort : la garde ne bloque jamais le reconcile sur une erreur d'API (exit 1).
+if tenant-backup-in-progress "$WS/tenants.yml"; then
+  echo "==> sauvegarde/restauration tenant en cours -> reconcile reporté (protège le qmrestore)." >&2
+  exit 0
+fi
+
+# NB : plus de status.json. Le statut des VM est lu EN DIRECT depuis Proxmox par la
+# WebUI back (token WebuiPower, VM.Audit) — running/stopped/absent. Le runner ne
+# produit donc plus d'état de puissance ; l'alimentation est pilotée hors-terraform.
+
+# --- Mots de passe VM : déchiffrement (age) -> var-file tofu en tmpfs --------
+# Le back chiffre les mots de passe (recipient public) ; ici on les déchiffre avec la
+# clé privée du runner et on les passe à tofu via un var-file. Le clair ne touche PAS
+# le disque persistant : var-file en /dev/shm (tmpfs), supprimé à la sortie (trap).
+PWVARS=""
+if [ -s "{{ tenant_password_age_key_file }}" ]; then
+  PWVARS=$(mktemp /dev/shm/vmpw.XXXXXX.tfvars.json 2>/dev/null || mktemp --suffix=.tfvars.json)
+  trap 'rm -f "$PWVARS"' EXIT
+  python3 /usr/local/bin/tenant-decrypt-passwords "$WS/tenants.yml" "{{ tenant_password_age_key_file }}" \
+    > "$PWVARS" 2>/dev/null || echo '{"vm_passwords":{}}' > "$PWVARS"
+fi
+
+echo "==> tofu apply (données: $WS/tenants.yml, état: $WS/terraform.tfstate)"
+tofu -chdir="$TOFU_DIR" init -input=false
+# On capture la sortie pour savoir si tofu a CHANGÉ quelque chose : le state est chiffré
+# avec un nonce aléatoire à chaque apply -> son ciphertext diffère TOUJOURS même sans
+# modif réelle. On ne re-committe donc que sur changement effectif (sinon 1 commit/min).
+set +e
+# -parallelism=1 : SÉRIALISE les opérations. Cloner le même template en parallèle
+# fait échouer Proxmox (verrou template / config -> « VM already exists »), ce qui
+# laisse des VM orphelines (créées mais pas dans le state). Un clone à la fois évite ça.
+APPLY_OUT=$(tofu -chdir="$TOFU_DIR" apply -auto-approve -input=false -parallelism=1 \
+  -state="$WS/terraform.tfstate" \
+  -var="tenants_file=$WS/tenants.yml" ${PWVARS:+-var-file="$PWVARS"} 2>&1)
+APPLY_RC=$?
+set -e
+printf '%s\n' "$APPLY_OUT"
+
+# --- PERSISTER LE STATE AVANT TOUTE SORTIE ----------------------------------
+# tofu a pu DÉJÀ muter l'infra (VM créée) même si l'apply finit en erreur. On
+# committe/pousse donc le state AVANT de propager un échec : sinon une VM créée mais
+# non enregistrée reste orpheline et chaque run rejoue « config file already exists ».
+# On ne saute le commit QUE si tofu annonce littéralement aucun changement (le state
+# chiffré change à chaque apply — nonce aléatoire — d'où ce garde-fou anti-bruit).
+if printf '%s' "$APPLY_OUT" | grep -qE '0 added, 0 changed, 0 destroyed'; then
+  echo "==> aucune modif tofu — state non re-committé (évite le bruit du chiffrement)."
+else
+  echo "==> re-commit du state chiffré (modif réelle)"
+  cd "$WS"
+  git config user.name  "tenants-runner"
+  git config user.email "runner@users.noreply.github.com"
+  git add terraform.tfstate
+  git commit -m "state: reconcile tenants [skip ci]" || true
+  # Push RÉSILIENT : le back pousse en continu (audit/données) sur la même branche. Un
+  # push nu serait REJETÉ (non-fast-forward) et, avec set -e, tuerait le script en
+  # laissant le state committé en local mais JAMAIS poussé -> divergence state/réel
+  # (VM créée, state absent -> « config file already exists » à chaque run suivant).
+  # On rebase (le back ne touche jamais terraform.tfstate -> aucun conflit) et on réessaie.
+  pushed=""
+  for attempt in 1 2 3 4 5; do
+    if git push origin "HEAD:$BRANCH"; then pushed=1; break; fi
+    echo "    push rejeté (push concurrent du back) — rebase + retry ($attempt/5)"
+    git fetch origin "$BRANCH" -q && git rebase "origin/$BRANCH" --autostash || true
+  done
+  [ -n "$pushed" ] || { echo "ERREUR: state non poussé après 5 tentatives." >&2; exit 1; }
+fi
+
+# Propager l'échec de l'apply APRÈS avoir persisté le state (VM éventuellement créée).
+[ "$APPLY_RC" -eq 0 ] || exit "$APPLY_RC"
+
+# --- Brokers du PARE-FEU : SYNC DÉCLARATIF (add + remove) --------------------
+# Capacités BORNÉES : la clé est verrouillée côté fw sur le dispatcher
+# « tenant-broker » (forced-command) qui ne route QUE vers tenant-vlan /
+# tenant-netrules (sudo NOPASSWD scopé). On envoie l'ÉTAT DÉSIRÉ COMPLET (outputs
+# tofu = tenants.yml) ; le broker REMPLACE : ce qui a disparu du fichier est retiré
+# du fw, ce qui est ajouté est posé. PAS de state séparé pour les flux — la vérité
+# est tenants.yml, le fw est rendu conforme à chaque réconciliation (anti-dérive).
+# UserKnownHostsFile=/dev/null : cible = IP interne fixe ; un rebuild du fw ne casse
+# pas l'accès.
+SSHOPTS="-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10"
+SSH="ssh -i {{ fw_broker_key_file }} $SSHOPTS {{ fw_broker_target }}"
+# Même clé broker (identité du runner) ; cible = le reverse-proxy en DMZ.
+REVSSH="ssh -i {{ fw_broker_key_file }} $SSHOPTS {{ revproxy_broker_target }}"
+OUT() { tofu -chdir="$TOFU_DIR" output -state="$WS/terraform.tfstate" -json "$1"; }
+
+echo "==> sync passerelles VLAN (broker tenant-vlan sync)"
+OUT broker_vlans | jq -r '.[]' | $SSH "vlan sync" || echo "    WARN: vlan sync échoué (non bloquant)."
+
+echo "==> sync publications de ports (broker tenant-netrules sync)"
+OUT broker_forwards | jq -r '.[] | "\(.pub_ip) \(.pub_port) \(.ip) \(.port)"' | $SSH "netrules sync" || echo "    WARN: netrules sync échoué (non bloquant)."
+
+# --- Reverse-proxy : conf nginx (domaine->backend) + flux fw revproxy->backend ---
+echo "==> sync reverse-proxy (broker revproxy-sync)"
+OUT broker_proxies | jq -r '.[] | "\(.domain) \(.ip) \(.web_port) \(.backend_port)"' | $REVSSH "sync" || echo "    WARN: revproxy sync échoué (non bloquant)."
+
+echo "==> sync flux revproxy->tenant (broker tenant-netrules sync-proxy)"
+OUT broker_proxies | jq -r '.[] | "\(.ip) \(.backend_port)"' | $SSH "netrules sync-proxy" || echo "    WARN: netrules sync-proxy échoué (non bloquant)."

@@ -1,0 +1,8 @@
+---
+- name: Reconstruire les alias
+  ansible.builtin.command: newaliases
+
+- name: Redémarrer Postfix
+  ansible.builtin.systemd:
+    name: postfix
+    state: restarted

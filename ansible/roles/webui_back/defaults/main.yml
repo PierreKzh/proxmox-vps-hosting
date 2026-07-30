@@ -1,0 +1,28 @@
+---
+# WebUI back (infra) : DB YAML + clé SOPS + git + allocation. Déployé par tasks/main.yml.
+webui_user: "webui"
+webui_dir: "/opt/webui"
+webui_data_dir: "/opt/webui/data"           # clone vps-tenants (tenants.yml + app-data.yml)
+webui_age_key_file: "/opt/webui/age.key"     # clé PRIVÉE age (back-only)
+webui_deploy_key_file: "/opt/webui/deploy.key"  # deploy key vps-tenants (R/W, = celle du runner)
+webui_sops_version: "3.9.4"
+
+# --- Token Proxmox de PUISSANCE (actions VM : allumer/éteindre/redémarrer + statut)
+# Le token est CRÉÉ par le rôle proxmox (capacité bornée WebuiPower) ; son secret vit
+# dans SOPS (webui_power_token) et est DÉPOSÉ ici comme EnvironmentFile du service.
+webui_power_token_file: "/opt/webui/pve-token.env"   # WEBUI_PVE_TOKEN=user!id=secret
+webui_pve_node: "pve"                                # nœud Proxmox (cf. tofu pve_node)
+
+# --- Sauvegardes (token Proxmox DÉDIÉ WebuiBackup + storage cible + planif auto) -----
+# Token créé par le rôle proxmox (rôle borné WebuiBackup) ; secret -> SOPS (webui_backup_token),
+# déposé ici comme EnvironmentFile. vzdump écrit sur le datastore backup ; le balayage auto
+# est un timer qui appelle l'endpoint interne du back (in-process, pas de writer concurrent).
+webui_backup_token_file: "/opt/webui/pve-backup-token.env"   # WEBUI_PVE_BACKUP_TOKEN=user!id=secret
+webui_pve_backup_storage: "backup-storage"                   # datastore dir (cf. proxmox_storage_backup_id)
+webui_backup_schedule: "*-*-* *:00:00"                       # cadence du timer : chaque heure (le balayage filtre par jour+heure planifiés)
+
+# --- Console noVNC (token Proxmox DÉDIÉ WebuiConsole) --------------------------------
+# Token créé par le rôle proxmox (rôle borné WebuiConsole = VM.Console + VM.Audit) ; secret
+# -> SOPS (webui_console_token), déposé ici comme EnvironmentFile. Le back relaie le
+# WebSocket vncwebsocket vers PVE en injectant ce token (back-only, jamais côté front).
+webui_console_token_file: "/opt/webui/pve-console-token.env"   # WEBUI_PVE_CONSOLE_TOKEN=user!id=secret

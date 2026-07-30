@@ -1,0 +1,44 @@
+---
+# PiKVM (Arch Linux ARM) — serveur WireGuard de SECOURS (port distinct du VPN
+# principal) + Wake-on-LAN du PVE.
+#
+# NB rootfs : le PiKVM démarre en LECTURE SEULE ; c'est le playbook pikvm.yml qui
+# remonte « / » en écriture le temps du run puis le repasse en RO (enveloppe rw/ro).
+#
+# NB privilèges : l'utilisateur Ansible EST root (PiKVM n'a pas de 'pi') → pas
+# d'escalade nécessaire (sudo n'est pas garanti présent sur l'image).
+ansible_become: false
+
+# NB rootfs read-only : le tmp distant par défaut d'Ansible (~/.ansible/tmp =
+# /root/.ansible/tmp) est sur le rootfs EN LECTURE SEULE → la moindre tâche échoue
+# en UNREACHABLE (« Failed to create temporary directory »), AVANT même le remount
+# rw (œuf-poule). On place donc le tmp sur /tmp, qui est un tmpfs toujours rw.
+ansible_remote_tmp: /tmp/.ansible/tmp
+
+# --- WireGuard (VPN de secours) ----------------------------------------------
+# Port UDP d'écoute (≠ 51820 du VPN infra) : le pikvm est le VPN secondaire.
+wireguard_port: 51821
+
+# Clé privée WG STABLE → la pubkey du PiKVM ne change pas à la réinstallation.
+wireguard_server_private_key: "{{ pikvm_wg_private_key }}"
+
+wireguard_address: "{{ networks.pikvm.server_ip }}/{{ networks.pikvm.subnet | regex_replace('^.*/', '') }}"
+wireguard_subnet: "{{ networks.pikvm.subnet }}"
+
+# Interface physique de sortie pour le NAT ("auto" = route par défaut).
+wireguard_nat_interface: auto
+wireguard_enable_nat: true
+
+# Réseaux que le client route dans le tunnel (split tunnel : VPN + LAN home).
+wireguard_client_allowed_ips: "{{ networks.pikvm.subnet }}, {{ networks.home.subnet }}"
+
+# Peers (clients) — clé PUBLIQUE fournie par le client.
+wireguard_peers:
+  - name: laptop
+    address: "10.108.0.2"
+    public_key: "REPLACE_WITH_CLIENT_PUBLIC_KEY"
+
+
+# --- Wake-on-LAN : le pikvm réveille le PVE par magic packet -----------------
+wol_pve_mac: "{{ machines.pve.mac }}"
+wol_broadcast: "{{ networks.home.broadcast }}"

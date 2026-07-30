@@ -1,0 +1,85 @@
+---
+# ===========================================================================
+# VARIABLES — BASE partagée (env-agnostique), lue par Ansible ET OpenTofu.
+#   - Ansible  : via le symlink ansible/inventory/group_vars/all.yml
+#   - OpenTofu : via _shared.tf (opentofu/, state unique)
+#
+# Les valeurs QUI VARIENT par environnement (machines, networks, webui,
+# runner_github, pool tenant, recipient age…) sont dans variables/env/<env>.yml
+# et MERGÉES par-dessus cette base (shallow). prod par défaut. Voir docs/PREPROD.md.
+#
+# Les secrets sont par env : variables/env/secrets.prod.sops.yml (prod) ou
+# variables/env/secrets.preprod.sops.yml (preprod) — chiffrés SOPS, valeurs distinctes.
+# ===========================================================================
+
+# ===========================================================================
+# BRIDGES Proxmox — définis PAR ENV (variables/env/<env>.yml -> bridges), car
+# chaque env crée SES propres bridges pour être indépendant sur le PVE partagé :
+# prod vmbr1/2/3, preprod vmbr4/5/6 (home = vmbr0, NIC physique, commun). Lus par
+# OpenTofu (_shared.tf) et Ansible. N'est plus ici (le merge est shallow).
+# ===========================================================================
+
+# ===========================================================================
+# RÉGLAGES APPLIQUÉS PARTOUT
+# ===========================================================================
+
+# Clé SSH PUBLIQUE d'administration — injectée par cloud-init (tofu) sur les
+# machines + posée par le rôle ssh. La clé PRIVÉE reste sur le poste de contrôle
+# (~/.ssh) et sauvegardée dans KeePass.
+admin_ssh_pubkey: "ssh-ed25519 AAAA_REPLACE_WITH_YOUR_PUBLIC_KEY"
+
+# Résolveurs DNS appliqués à TOUTES les machines (rôle dns) ET poussés aux clients
+# VPN (rôle wireguard). Ordre = priorité. Quad9 (anti-malware) puis Cloudflare.
+dns_servers:
+  - 9.9.9.9
+  - 149.112.112.112
+  - 1.1.1.1
+
+# ===========================================================================
+# RELAIS MAIL — lu par plusieurs rôles (postfix_relay, mail_client, supervision)
+# ===========================================================================
+# Notifications via Gmail en smarthost. Le mot de passe d'application Gmail est
+# dans les secrets (smtp_password).
+mail_relay:
+  smtp_host: "smtp.gmail.com"
+  smtp_port: 587
+  smtp_user: "admin@example.com"   # = expéditeur (From) des alertes
+  alert_to: "admin@example.com"    # destinataire des alertes
+
+# ===========================================================================
+# PROVISIONING TENANT — identité du scope Proxmox PARTAGÉE (rôle/privs/storages/
+#   bridges). Le PVE est UNE machine physique qui sert TOUS les envs : sa conf de
+#   scope est donc de la FOUNDATION -> on énumère ici TOUS les envs (pas de
+#   sélection par overlay). Le rôle proxmox (prod-only) BOUCLE sur tenant_scopes
+#   et crée, côte à côte, pool + user + ACL + TOUS les tokens (provision runner +
+#   webui power/backup/console) de chaque env. Secrets -> le SOPS de l'env
+#   (secrets_file). Voir docs/PREPROD.md.
+# ===========================================================================
+tenant_token_role: "TenantProvision"
+
+# Scopes tenant, un par environnement (FOUNDATION, tous envs). prefix = préfixe des
+# users PVE (distinct par env -> tokens `user!id` sans collision). pool = pool PVE de
+# l'env. secrets_file = où l'opérateur colle les secrets de tokens affichés.
+tenant_scopes:
+  - { name: "prod",    prefix: "prod-",    pool: "prod-tenants",    secrets_file: "env/secrets.prod.sops.yml" }
+  - { name: "preprod", prefix: "preprod-", pool: "preprod-tenants", secrets_file: "env/secrets.preprod.sops.yml" }
+
+tenant_token_disk_datastore: "vm-storage"
+# Bridges utilisables par les VM tenant (ACL SDN.Use). Bridge VLAN-aware tenants.
+tenant_token_bridges: ["{{ bridges.tenants }}"]
+
+# Rôle MINIMAL de clone (VM.Clone + VM.Audit) : proxmox le crée + ACL le user sur
+# les templates ; le runner ACL le token. Partagé -> ici.
+tenant_templates_clone_role: "TenantClone"
+
+# CATALOGUE D'OS — un template « tmpl-<env>-<name> » par entrée. proxmox les CONSTRUIT ;
+# vps-tenants les DÉCOUVRE depuis le PVE (par leur nom). Ajouter un OS = une entrée.
+# vmid = BASE ; vmid RÉEL = base + vmid_offset de l'env (prod 9000/9001, preprod
+# 9100/9101) -> chaque env a SES golden images dans SON pool (indépendance).
+tenant_templates:
+  - name: "debian-13"          # dernier Debian stable (trixie)
+    vmid: 9000
+    url: "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
+  - name: "ubuntu-2404"        # dernier Ubuntu LTS serveur (noble)
+    vmid: 9001
+    url: "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"

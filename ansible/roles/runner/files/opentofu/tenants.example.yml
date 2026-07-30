@@ -1,0 +1,59 @@
+# ===========================================================================
+# tenants.yml — EXEMPLE / contrat (le vrai vit dans le repo vps-tenants).
+# Le runner lit ce fichier ; tofu crée/supprime les VM, les brokers du fw
+# créent/suppriment les flux. Tout est DÉCLARATIF : retirer une VM ou un forward
+# du fichier le supprime du PVE / du fw à la réconciliation suivante.
+#
+# Par TENANT (pas par VM) :
+#   subnet      : réseau /24 du tenant, ex. 10.120.3.0/24. EN DÉCOULENT :
+#                   - les IP des VM (cidrhost(subnet, ip)) et la passerelle (.1)
+#                   - le net_id = 3ᵉ octet (3) -> VLAN (L2) = 1000+net_id (1003)
+#   vmid_block  : [lo, hi] bloc de 100 vmids dédié au tenant (ses vmid doivent y tomber)
+#   port_block  : [lo, hi] bloc de 100 ports PUBLICS (dans 30000..49151)
+#
+# Par VM :
+#   name        : nom (clé stable)
+#   vmid        : id Proxmox EXPLICITE, dans le vmid_block du tenant
+#   ip          : octet hôte (2..254) -> IP = cidrhost(subnet, ip)
+#   os          : un nom du catalogue (tmpl-<env>-<os> sur le PVE)
+#   cpu/ram/disk
+#
+# Auth : ssh_key OU password. Sans password -> compte verrouillé + PasswordAuth off.
+#
+# Forwards (redirection de port public -> VM) :
+#   vmid        : VMID d'une VM du tenant (le tofu résout son IP -> pas de répétition)
+#   pub_port    : port public (DANS le port_block du tenant) sur l'IP publique du fw
+#   port        : n'importe quel port de la VM
+# ===========================================================================
+tenants:
+  acme:
+    user: acme
+    ssh_key: "ssh-ed25519 AAAA... acme@laptop"
+    subnet: "10.120.3.0/24"          # -> net_id 3, VLAN 1003
+    vmid_block: [10300, 10399]      # 100 vmids
+    port_block: [30000, 30099]      # 100 ports publics
+    vms:
+      - { name: web, vmid: 10300, ip: 10, os: debian-13, cpu: 2, ram: 2048, disk: 20 }   # 10.120.3.10
+      - { name: db,  vmid: 10301, ip: 11, os: debian-13, cpu: 2, ram: 4096, disk: 40 }   # 10.120.3.11
+    forwards:
+      - { vmid: 10300, pub_port: 30080, port: 80 }    # fw:30080 -> 10.120.3.10:80
+      - { vmid: 10300, pub_port: 30022, port: 22 }    # fw:30022 -> 10.120.3.10:22
+    # Publication web : un domaine -> une VM (par vmid), sur 80 et/ou 443 INDÉPENDANTS.
+    # Le tenant fait pointer chaque domaine en CNAME vers cloud.example.com.
+    #   https:true -> public 443 passthrough TLS vers la VM:https_port (défaut 443 ; le tenant gère son cert) ;
+    #   http:true  -> public 80 relayé (Host) vers la VM:http_port (défaut 80 ; le tenant gère ACME + redirect).
+    # http_port / https_port sont OPTIONNELS (si le service écoute sur un autre port).
+    proxy:
+      - { domain: "app.acme.com",  vmid: 10300, http: true,  https: false }                    # 80 -> 10.120.3.10:80
+      - { domain: "shop.acme.com", vmid: 10300, http: false, https: true }                     # 443 passthrough -> 10.120.3.10:443
+      - { domain: "api.acme.com",  vmid: 10301, http: false, https: true, https_port: 8443 }   # 443 passthrough -> 10.120.3.11:8443
+
+  beta:
+    user: beta
+    password: "temporaire-a-changer"   # pas de clé -> auth password (le temps de poser sa clé)
+    subnet: "10.120.4.0/24"          # -> net_id 4, VLAN 1004
+    vmid_block: [10400, 10499]
+    port_block: [30100, 30199]
+    vms:
+      - { name: app, vmid: 10400, ip: 10, os: ubuntu-2404, cpu: 1, ram: 1024, disk: 10 }
+    forwards: []

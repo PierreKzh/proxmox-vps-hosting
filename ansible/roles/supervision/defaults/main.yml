@@ -1,0 +1,11 @@
+---
+# Rôle supervision : notifications propres aux hôtes « surveillés » (le PVE
+# actuellement). À appliquer SEULEMENT là où on veut ces alertes, pas partout.
+# Dépend du rôle mail_client (le mail part via le relais).
+
+# Email de root@pam -> cible « mail-to-root » des notifications Proxmox.
+supervision_alert_to: "{{ mail_relay.alert_to }}"
+
+# Mail à chaque démarrage du serveur (confirme la reprise après coupure).
+supervision_boot_mail_enabled: true
+supervision_boot_mail_to: "root"   # -> alias root (rôle mail_client) -> alerte

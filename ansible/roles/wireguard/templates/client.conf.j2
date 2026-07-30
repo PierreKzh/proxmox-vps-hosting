@@ -1,0 +1,13 @@
+# Conf client WireGuard - {{ item.name }}
+# 1. Remplace <COLLE_TA_CLE_PRIVEE> par la clé privée générée sur CE client.
+# 2. Colle l'ensemble dans un nouveau tunnel WireGuard, puis active-le.
+[Interface]
+PrivateKey = <COLLE_TA_CLE_PRIVEE>
+Address = {{ item.address }}/24
+DNS = {{ wireguard_dns }}
+
+[Peer]
+PublicKey = {{ wireguard_public_key }}
+Endpoint = {{ wireguard_client_endpoint }}:{{ wireguard_port }}
+AllowedIPs = {{ wireguard_client_allowed_ips }}
+PersistentKeepalive = 25

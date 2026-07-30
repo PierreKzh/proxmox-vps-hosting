@@ -1,0 +1,31 @@
+---
+# Rôle SYSTÈME du PiKVM (Arch Linux ARM). Reproduit, pour Arch, ce que font les
+# rôles Debian base + dns + updates + ssh, et pose le mot de passe de l'app kvmd.
+# ⚠️ Le rootfs est supposé déjà remonté en écriture (enveloppe rw/ro du playbook).
+
+# Rafraîchir la db pacman AVANT toute install (analogue à l'apt-get update du rôle
+# base). Sinon, une db périmée pointe vers des fichiers de paquets déjà supprimés du
+# miroir Arch Linux ARM → 404 « failed to retrieve some files ». Couvre aussi les rôles
+# wireguard/dyndns/wol qui s'installent après (même run, même db).
+- name: Rafraîchir la base de paquets pacman (-Sy)
+  community.general.pacman:
+    update_cache: true
+  register: pikvm_pacman_sync
+  until: pikvm_pacman_sync is succeeded
+  retries: 3
+  delay: 10
+
+- name: Mot de passe de l'application web PiKVM (kvmd-htpasswd)
+  ansible.builtin.import_tasks: password.yml
+
+- name: Base — fuseau horaire + clavier de la console (≈ rôle base)
+  ansible.builtin.import_tasks: base.yml
+
+- name: DNS — résolveurs statiques déterministes (≈ rôle dns)
+  ansible.builtin.import_tasks: dns.yml
+
+- name: SSH — durcissement + clé d'administration (≈ rôle ssh)
+  ansible.builtin.import_tasks: ssh.yml
+
+- name: Mises à jour système, pacman (≈ rôle updates)
+  ansible.builtin.import_tasks: updates.yml

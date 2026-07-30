@@ -1,0 +1,29 @@
+---
+# Configure le dynamic DNS (cloud.example.com) dans le conteneur LXC.
+# Connexion via le pare-feu (ProxyJump).
+#   ansible-playbook playbooks/ddns.yml --ask-pass   # 1er run (mdp root du CT), puis clé
+#
+- name: Configurer le dynamic DNS
+  hosts: ddns
+  become: true
+  gather_facts: false   # facts récupérés APRÈS les secrets (sinon become échoue)
+
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+
+    - name: Récupérer les facts (maintenant que become a son mot de passe)
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - dyndns     # cloud.example.com (WebUI + VPN) — DNS fiable (NS répondent au CAA -> Let's Encrypt OK)

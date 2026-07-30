@@ -1,0 +1,175 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# ===========================================================================
+# Table « site » : pare-feu/routeur des zones home / infra / DMZ / tenants.
+# COMPOSÉE (modèle PULL) à partir des `exposed_flows` / `exposed_nat` déclarés
+# par chaque hôte dans ses host_vars — PERSONNE ne pousse ici, le fw TIRE.
+#
+# On ne (re)définit QUE cette table (jamais `flush ruleset`) : la table
+# « tenants » (peuplée au runtime par le broker) n'est pas touchée. `nft -f`
+# est atomique → les connexions established survivent (le VPN ne tombe pas).
+# ===========================================================================
+{# dmz/tenants sont des TRUNKs segmentés en VLAN (eth2.30, eth3.1005...) : le trafic
+   forwardé sort/entre par la SOUS-interface, pas le trunk nu. On matche donc en
+   wildcard « eth2* » (couvre eth2, eth2.30, eth2.31) — sinon oifname "eth2" ne matche
+   jamais et le flux tombe en policy drop. home/infra ne sont pas des trunks. #}
+{% set ifmap = {
+  'home': firewall_home_interface,
+  'infra': firewall_infra_interface,
+  'dmz': firewall_dmz_interface ~ '*',
+  'tenants': firewall_tenants_interface ~ '*',
+} %}
+{% macro addr(a) %}{% if a is string %}{{ a }}{% else %}{ {{ a | join(', ') }} }{% endif %}{% endmacro %}
+{% macro ports(p) %}{% if p is iterable and p is not string %}{ {{ p | join(', ') }} }{% else %}{{ p }}{% endif %}{% endmacro %}
+{%- macro flowline(f) -%}
+{%- if f.iif is defined %}iifname "{{ ifmap[f.iif] | default(f.iif) }}" {% endif -%}
+{%- if f.saddr is defined %}ip saddr {{ addr(f.saddr) | trim }} {% endif -%}
+{%- if f.oif is defined %}oifname "{{ ifmap[f.oif] | default(f.oif) }}" {% endif -%}
+{%- if f.daddr is defined %}ip daddr {{ addr(f.daddr) | trim }} {% endif -%}
+{%- if f.proto == 'icmp' %}ip protocol icmp accept{% else %}{{ f.proto }} dport {{ ports(f.dport) | trim }} ct state new accept{% endif -%}
+{%- endmacro -%}
+{%- macro masqline(n) -%}
+oifname "{{ ifmap[n.oif] | default(n.oif) }}" {% if n.saddr is defined %}ip saddr {{ addr(n.saddr) | trim }} {% endif -%}
+{%- if n.daddr is defined %}ip daddr {{ addr(n.daddr) | trim }} {% endif -%}
+{%- if n.proto is defined %}{{ n.proto }} dport {{ ports(n.dport) | trim }} {% endif -%}masquerade
+{%- endmacro -%}
+
+# Assure l'existence de la table puis la remplace ATOMIQUEMENT (sans toucher
+# « tenants »). `table inet site` (sans corps) la crée si absente ; `delete`
+# la vide ; le bloc qui suit la repose.
+table inet site
+delete table inet site
+
+table inet site {
+
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+        iif "lo" accept
+{% if firewall_allow_icmp %}
+        # ICMP (ping) vers le pare-feu depuis home et infra (diagnostic interne).
+        ip saddr { {{ firewall_home_subnet }}, {{ firewall_infra_subnet }} } ip protocol icmp accept
+{% endif %}
+        # Tenants : un tenant ne ping QUE SA PROPRE passerelle (pas celle d'un voisin).
+        # La chaîne est remplie PAR TENANT par le broker tenant-vlan (iifname du VLAN +
+        # daddr = SA passerelle). Vide au (re)déploiement -> repeuplée au prochain sync.
+        jump tenant_gw_icmp
+        # DMZ : chaque zone ne ping QUE sa propre passerelle (eth2.<vlan> -> .1). Zones
+        # statiques -> en dur ici (pas de broker).
+{% for name, z in firewall_dmz_zones.items() %}
+        iifname "{{ firewall_dmz_interface }}.{{ z.vlan }}" ip daddr {{ z.gateway_ip }} ip protocol icmp accept   # zone {{ name }}
+{% endfor %}
+        # SSH d'administration : uniquement depuis le LAN home.
+        iifname "{{ firewall_home_interface }}" ip saddr {{ firewall_ssh_allowed_from }} tcp dport 22 accept
+{% for h in firewall_flow_hosts %}
+{%   for f in hostvars[h].exposed_flows | default([]) if (f.chain | default('forward')) == 'input' %}
+        {{ flowline(f) }}   # {{ h }}{% if f.comment is defined %} — {{ f.comment }}{% endif %}
+
+{%   endfor %}
+{% endfor %}
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+
+        # Anti-brute-force SSH (tenant) : le DNAT a déjà réécrit la destination, donc
+        # ici dport = port INTERNE. On limite les NOUVELLES connexions SSH (dport 22) à
+        # {{ firewall_tenant_ssh_ratelimit }} PAR IP source ; au-delà -> drop. Ne matche
+        # QUE le SSH (les autres services tenant ne sont pas bridés). Avant l'accept DNAT.
+        ct status dnat tcp dport 22 ct state new meter ssh_bruteforce size 65535 { ip saddr limit rate over {{ firewall_tenant_ssh_ratelimit }} } drop
+        # Anti-flood HTTP(S) : NOUVELLES connexions :80/:443 (DNAT WAN->revproxy) limitées
+        # PAR IP source. Le front WebUI est derrière le stream SNI L4 (ne voit pas l'IP
+        # réelle) -> le throttle per-IP se fait ICI. Au-delà -> drop. Avant l'accept DNAT.
+        ct status dnat tcp dport { 80, 443 } ct state new meter http_flood size 65535 { ip saddr limit rate over {{ firewall_https_conn_ratelimit }} } drop
+        # Trafic REDIRIGÉ (DNAT) accepté : les publications de ports tenant (map
+        # @forwards de la table tenants) et autres DNAT n'atteignent leur cible que
+        # parce que le DNAT a eu lieu en prerouting -> seul ce trafic voulu passe.
+        ct status dnat accept
+
+        # Exceptions plateforme (exposed_flows), évaluées AVANT l'isolation.
+{% for h in firewall_flow_hosts %}
+{%   for f in hostvars[h].exposed_flows | default([]) if (f.chain | default('forward')) == 'forward' %}
+        {{ flowline(f) }}   # {{ h }}{% if f.comment is defined %} — {{ f.comment }}{% endif %}
+
+{%   endfor %}
+{% endfor %}
+        # Isolation : le réseau infra ne joint PAS le LAN home.
+        iifname "{{ firewall_infra_interface }}" ip daddr {{ firewall_home_subnet }} drop
+{% if firewall_allow_icmp %}
+        # ICMP sortant depuis l'infra (vers l'extérieur ; home déjà bloqué).
+        iifname "{{ firewall_infra_interface }}" ip protocol icmp accept
+{% endif %}
+        # Egress infra -> Internet : ports autorisés seulement.
+        iifname "{{ firewall_infra_interface }}" ip saddr {{ firewall_infra_subnet }} tcp dport { {{ firewall_infra_egress_tcp_ports | join(', ') }} } ct state new accept
+        iifname "{{ firewall_infra_interface }}" ip saddr {{ firewall_infra_subnet }} udp dport { {{ firewall_infra_egress_udp_ports | join(', ') }} } ct state new accept
+
+        # DMZ : zones SEGMENTÉES par VLAN (revproxy, webui...). Règles par SUPERNET
+        # (10.130.0.0/16) -> indépendantes du nom d'interface (eth2.<vlan>). Isolées du
+        # home, de l'infra ET LES UNES DES AUTRES (un /24 par zone ; trafic vers le
+        # supernet DMZ = inter-zone, intra-zone reste en L2 -> droppé). Flux inter-zones
+        # voulus (ex. revproxy->webui) = règles explicites posées plus haut/ailleurs.
+        ip saddr {{ firewall_dmz_supernet }} ip daddr { {{ firewall_home_subnet }}, {{ firewall_infra_subnet }}, {{ firewall_dmz_supernet }} } drop
+        # Reverse-proxy -> backend tenant, PAR DOMAINE (chaîne remplie par le broker
+        # tenant-netrules sync-proxy). Avant l'egress (sinon dport 80/443 partirait
+        # par la règle Internet). Ce qui ne matche pas retombe sur le policy drop.
+        jump tenant_proxy
+        # Egress DMZ -> INTERNET seulement (oif home) : ports autorisés.
+        ip saddr {{ firewall_dmz_supernet }} oifname "{{ firewall_home_interface }}" tcp dport { {{ firewall_dmz_egress_tcp_ports | join(', ') }} } ct state new accept
+        ip saddr {{ firewall_dmz_supernet }} oifname "{{ firewall_home_interface }}" udp dport { {{ firewall_dmz_egress_udp_ports | join(', ') }} } ct state new accept
+
+        # Tenants : ISOLÉS du home, de l'infra, de la DMZ ET les uns des autres.
+        # Chaque tenant a un /24 distinct (10.120.<net_id>.0/24) ; un paquet tenant
+        # vers le supernet tenants = trafic INTER-tenant (intra-tenant reste en L2,
+        # ne passe pas le routeur) -> droppé. Tout ce qui n'est pas privé sort.
+        ip saddr {{ firewall_tenants_supernet }} ip daddr { {{ firewall_home_subnet }}, {{ firewall_infra_subnet }}, {{ firewall_dmz_supernet }}, {{ firewall_tenants_supernet }} } drop
+        # Egress tenants -> Internet (accès complet : c'est leur VM). ct state new
+        # couvre tcp/udp/icmp ; les retours passent par established en tête de chaîne.
+        ip saddr {{ firewall_tenants_supernet }} oifname "{{ firewall_home_interface }}" ct state new accept
+    }
+
+    # Ping de la passerelle PAR TENANT — peuplée par le broker tenant-vlan (sync) :
+    #   iifname "<trunk>.<vlan>" ip daddr 10.120.<net_id>.1 ip protocol icmp accept
+    # Régulière (pas base) : pas de policy -> ce qui ne matche pas retombe sur le
+    # « policy drop » de input. Donc un tenant ne joint que SA passerelle.
+    chain tenant_gw_icmp {
+    }
+
+    # Reverse-proxy -> backend tenant, PAR DOMAINE — peuplée par le broker
+    # « tenant-netrules sync-proxy » : iif dmz saddr <revproxy> oif tenants daddr
+    # <backend> tcp dport <port> accept. Vide au (re)déploiement -> repeuplée au sync.
+    chain tenant_proxy {
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+{% for h in firewall_flow_hosts %}
+{%   for n in hostvars[h].exposed_nat | default([]) if n.type == 'dnat' %}
+        iifname "{{ ifmap[n.iif] | default(n.iif) }}" {{ n.proto }} dport {{ ports(n.dport) | trim }} dnat ip to {{ n.to }}   # {{ h }}
+{%   endfor %}
+{% endfor %}
+    }
+
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+
+        # Masquerade des réseaux infra et DMZ en sortie WAN (home -> Internet) — socle.
+        oifname "{{ firewall_home_interface }}" ip saddr {{ firewall_infra_subnet }} masquerade
+        oifname "{{ firewall_home_interface }}" ip saddr {{ firewall_dmz_supernet }} masquerade
+        # Masquerade des tenants en sortie WAN (sinon pas de retour Internet).
+        oifname "{{ firewall_home_interface }}" ip saddr {{ firewall_tenants_supernet }} masquerade
+{% for h in firewall_flow_hosts %}
+{%   for n in hostvars[h].exposed_nat | default([]) if n.type == 'masquerade' %}
+        {{ masqline(n) }}   # {{ h }}
+{%   endfor %}
+{% endfor %}
+    }
+}

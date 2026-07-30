@@ -1,0 +1,17 @@
+---
+# Rôle runner — composition de capacités, une par fichier de tâches.
+#   agent.yml : agent GitHub Actions self-hosted (outils + enregistrement)
+#   tofu.yml  : dépôt du code OpenTofu tenant + le réconciliateur
+#   token.yml : dépose les creds Proxmox (token de provision lu depuis SOPS). Le token
+#               + son ACL sont mintés/posés par le rôle proxmox (plus de delegate PVE).
+- name: Agent GitHub Actions
+  ansible.builtin.import_tasks: agent.yml
+
+- name: Code OpenTofu tenant + réconciliateur
+  ansible.builtin.import_tasks: tofu.yml
+
+- name: Token Proxmox tenant + creds
+  ansible.builtin.import_tasks: token.yml
+
+- name: Workflow GHA de réconciliation (par branche d'env)
+  ansible.builtin.import_tasks: workflow.yml

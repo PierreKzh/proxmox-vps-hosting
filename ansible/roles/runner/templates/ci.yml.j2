@@ -1,0 +1,33 @@
+name: deploy-tenants
+
+# Ce workflow ne fait que DÉCLENCHER : toute la logique (tofu apply + re-commit du
+# state, puis kick du pare-feu) est figée SUR LE RUNNER, déployée par Ansible
+# (proxmox-vps-hosting, script /usr/local/bin/tenant-reconcile). Ce repo reste de la PURE
+# DONNÉE (tenants.yml) + le state chiffré — aucun code exécutable à éditer.
+#
+# ⚠️ Verrouille ce fichier : branch protection + CODEOWNERS sur .github/ pour que
+#    les tenants/la WebUI ne puissent éditer QUE tenants.yml.
+on:
+  push:
+    branches: [{{ tenants_branch | default('main') }}]
+    # SEUL l'état désiré déclenche un reconcile. Le back pousse en continu des fichiers
+    # que le runner n'a pas à réconcilier : audit-log.yml / app-data.yml (chiffrés,
+    # back-only) et terraform.tfstate (re-commité par le runner lui-même). Filtrer sur
+    # tenants.yml évite ces runs inutiles (et les push concurrents runner/back).
+    paths:
+      - 'tenants.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: tenants-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: write          # re-commit du state chiffré
+
+jobs:
+  reconcile:
+    runs-on: [{{ runner_github.labels.split(',') | join(', ') }}]
+    steps:
+      - uses: actions/checkout@v4
+      - run: tenant-reconcile

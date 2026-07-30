@@ -1,0 +1,82 @@
+---
+# Rôle runner : agent GitHub Actions self-hosted + tout ce dont le provisioning
+# tenant a besoin. Tâches découpées : agent.yml + tofu.yml + token.yml + templates.yml.
+
+# --- Agent GitHub Actions ---------------------------------------------------
+runner_user: "actions"                 # utilisateur dédié (l'agent ne tourne pas en root)
+runner_dir: "/opt/actions-runner"
+runner_arch: "x64"                     # archi de l'agent GitHub (linux-x64)
+# Nom PAR ENV : prod et preprod enregistrent leur agent sur le MÊME repo (vps-tenants)
+# avec config.sh --replace. Sans suffixe d'env, les deux portent le même nom (inventory_
+# hostname = « runner ») -> la 2e inscription REMPLACE la 1re -> un seul runner survit.
+# Suffixer par env -> « runner-prod » / « runner-preprod » = 2 runners distincts, chacun
+# avec ses labels (prod / preprod). Cf. runner_github.labels dans variables/env/<env>.yml.
+runner_name: "{{ inventory_hostname }}-{{ env | default('prod') }}"
+
+runner_github_owner:  "{{ runner_github.owner }}"
+runner_github_repo:   "{{ runner_github.repo }}"
+runner_labels:        "{{ runner_github.labels }}"
+# PAT (fine-grained, repo vps-tenants, Administration: R/W) -> variables/env/secrets.<env>.sops.yml.
+runner_registration_pat: "{{ runner_registration }}"
+
+# --- Code OpenTofu tenant déposé sur le runner (tasks/tofu.yml) -------------
+# Le tofu vit ICI (versionné avec l'infra : roles/runner/files/opentofu/), PAS
+# dans vps-tenants — un tenant ne peut éditer que tenants.yml. Le workflow tenants
+# l'exécute avec -chdir ; l'état et la donnée viennent du checkout vps-tenants.
+tenant_tofu_dir: "/opt/tenants/opentofu"
+
+# --- Réconciliation périodique (timer systemd, filet de sécurité) -----------
+# Le runner réconcilie sur push (workflow vps-tenants) ET toutes les minutes (timer
+# autonome) : checkout propre de vps-tenants -> tenant-reconcile. tofu gère l'ajout/
+# retrait des VM (state) ; les brokers fw l'ajout/retrait des flux (sync déclaratif).
+# Verrou flock sérialisant les reconciles (timer vs job GHA vs manuel). Dans
+# /opt/tenants (écrivable par le runner_user). Timeout d'attente borné (s).
+tenant_lock_file: "/opt/tenants/reconcile.lock"
+tenant_lock_timeout: 300
+
+tenant_checkout_dir: "/opt/tenants/vps-tenants"
+# Deploy key SSH pour cloner/pusher vps-tenants depuis le timer : écriture LIMITÉE
+# à ce seul repo (bien plus borné qu'un PAT de compte ; le runner est non fiable).
+# Clé PUBLIQUE -> vps-tenants > Settings > Deploy keys (cocher « Allow write access »).
+# Clé PRIVÉE -> secrets.<env>.sops.yml (tenants_deploy_key).
+tenant_deploy_key_file: "/opt/tenants/deploy-key"
+tenant_reconcile_interval: "60s"
+# Fichier workflow GHA rendu localement (staging) avant publication sur la branche de
+# l'env dans vps-tenants (tasks/workflow.yml). /opt/tenants existe (créé par tofu.yml).
+runner_workflow_file: "/opt/tenants/.workflow-tenant-reconcile.yml"
+# Clé PRIVÉE age (déposée depuis SOPS `password_age_key`) : le runner déchiffre les
+# mots de passe VM (tenants.yml.vms[].password_enc, chiffrés par le back) au reconcile.
+# Le back n'a que le recipient PUBLIC (vars.yml `password_age_recipient`).
+tenant_password_age_key_file: "/opt/tenants/password-age.key"
+
+# --- Creds Proxmox tenant (tasks/token.yml) --------------------------------
+# Le token de provision est minté par le rôle proxmox (sur le PVE, tous les envs) et
+# vit dans SOPS (tenant_provision_token). token.yml ne fait que déposer les creds ici.
+tenant_token_endpoint: "https://{{ machines.pve.host }}:8006/"
+# Creds du provider déposés en .auto.tfvars DANS le dossier tofu (config en fichier,
+# pas en env). Ré-écrit à chaque run depuis SOPS (idempotent).
+tenant_token_cred_file: "{{ tenant_tofu_dir }}/credentials.auto.tfvars"
+# Passphrase de chiffrement du state tenant, déposée dans le MÊME .auto.tfvars
+# (plus de SOPS dans le repo tenant). -> variables/env/secrets.<env>.sops.yml.
+tenant_state_passphrase: "{{ tenants_state_passphrase }}"
+
+# --- Accès BROKER fw (runner -> fw, SSH forced-command vers le dispatcher) ----
+# Après son apply, le runner appelle les BROKERS du fw (tenant-vlan / tenant-netrules)
+# pour poser les passerelles VLAN et publier les ports. La clé est verrouillée côté
+# fw en command="tenant-broker" (dispatcher qui valide et route vers le bon broker) :
+# le runner ne peut RIEN faire d'autre. Clé privée déposée sur le runner.
+fw_broker_key_file: "/opt/tenants/fw-broker-key"
+fw_broker_host: "{{ networks.infra.gateway_ip }}"   # IP infra du pare-feu (10.110.0.1)
+# On se connecte à l'utilisateur du fw (root login désactivé) ; le forced-command
+# route vers « sudo tenant-vlan|tenant-netrules » (NOPASSWD, scopé).
+fw_broker_target: "{{ machines.fw.user }}@{{ fw_broker_host }}"
+# La clé PRIVÉE est le secret fw_broker_private_key (variables/env/secrets.<env>.sops.yml) ;
+# son pendant PUBLIC (non secret) est runner_broker_pubkey (vars.yml).
+
+# Broker du REVERSE-PROXY : même clé (identité broker du runner), cible le revproxy
+# en DMZ. Le runner y pousse le mapping domaine->backend (forced-command revproxy-broker).
+revproxy_broker_target: "{{ machines.revproxy.user }}@{{ machines.revproxy.host }}"
+
+# --- Templates : construction + rôle de clone + ACL (user ET token) sont ENTIÈREMENT
+#     côté proxmox (tasks/scope.yml, tous les envs). Le
+#     runner n'a plus rien à faire sur les templates.

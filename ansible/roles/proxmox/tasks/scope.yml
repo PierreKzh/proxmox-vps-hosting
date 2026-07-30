@@ -1,0 +1,176 @@
+---
+# ===========================================================================
+# SCOPE de l'ENV COURANT (create) — chaque env crée SON scope indépendamment
+# (preprod sans prod). Filtre systématiquement tenant_scopes sur name == env.
+#   1. pool + user + ACL + TOKEN de provision (runner)   [tenant_scope_one.yml]
+#   2. templates de VM tenant (vmid = base + vmid_offset) + ajout au pool
+#   3. ACL de clone (user + token) sur SES templates      (après le build)
+#   4. tokens webui bornés (power/backup/console)         [webui_token_one.yml]
+# Sur le PVE (root@pam), sans delegate. Additif/idempotent : n'enlève rien à un
+# autre env. Les SECRETS des tokens sont affichés UNE FOIS -> SOPS de l'env.
+# ===========================================================================
+
+# Liste des clés SOPS (re)écrites AUTOMATIQUEMENT ce run (par les mints provision/webui,
+# via `sops set` en delegate_to localhost). Sert au résumé final (noms de clés seulement,
+# JAMAIS les secrets). Reste vide si aucun mint (run idempotent) -> SOPS inchangé.
+- name: SOPS — réinitialiser la liste des clés (re)écrites
+  ansible.builtin.set_fact:
+    _sops_written: []
+
+# ==================== 1. POOL + USER + TOKEN DE PROVISION ==================
+- name: PVE — lister pools / rôles / users
+  ansible.builtin.command: "pvesh get {{ item }} --output-format json"
+  loop:
+    - /pools
+    - /access/roles
+    - /access/users
+  register: _pve_acc
+  changed_when: false
+
+- name: Calculer l'état d'accès PVE
+  ansible.builtin.set_fact:
+    _pve_pool_ids: "{{ _pve_acc.results[0].stdout | from_json | map(attribute='poolid') | list }}"
+    _pve_role_ids: "{{ _pve_acc.results[1].stdout | from_json | map(attribute='roleid') | list }}"
+    _pve_user_ids: "{{ _pve_acc.results[2].stdout | from_json | map(attribute='userid') | list }}"
+
+- name: "PVE — rôle « {{ tenant_token_role }} » (créer si absent)"
+  ansible.builtin.command: "pveum role add {{ tenant_token_role }} -privs '{{ tenant_token_privs }}'"
+  when: tenant_token_role not in _pve_role_ids
+
+- name: "PVE — garantir les privilèges du rôle {{ tenant_token_role }}"
+  ansible.builtin.command: "pveum role modify {{ tenant_token_role }} -privs '{{ tenant_token_privs }}'"
+  changed_when: false
+
+# Scope de l'ENV COURANT uniquement (selectattr name == env). Empty si l'env n'a
+# pas de scope déclaré -> no-op sûr. Chaque env gère son propre pool/user/token.
+- name: Scope tenant de l'environnement courant (pool + user + ACL + token de provision)
+  ansible.builtin.include_tasks: tenant_scope_one.yml
+  loop: "{{ tenant_scopes | selectattr('name', 'equalto', env | default('prod')) | list }}"
+  loop_control:
+    loop_var: scope
+    label: "{{ scope.name }} ({{ scope.pool }})"
+
+# ==================== 2. TEMPLATES DE VM TENANT ============================
+# vmid RÉEL = base (catalogue vars.yml) + vmid_offset de l'ENV : prod 9000/9001,
+# preprod 9100/9101. Chaque env construit SES templates dans SON pool -> aucun
+# partage de golden image entre envs (le token ne voit que les siens).
+- name: PVE — construire les templates de VM manquants
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if qm status {{ _tvmid }} >/dev/null 2>&1; then
+      echo "present"; exit 0
+    fi
+    mkdir -p {{ tenant_templates_download_dir }}
+    IMG="{{ tenant_templates_download_dir }}/{{ item.name }}.img"
+    if [ ! -f "$IMG" ]; then
+      curl -fsSL -o "$IMG.part" "{{ item.url }}"
+      mv "$IMG.part" "$IMG"
+    fi
+    qm create {{ _tvmid }} --name tmpl-{{ _env }}-{{ item.name }} --memory 1024 --cores 1 \
+      --net0 virtio,bridge={{ tenant_templates_bridge }} --scsihw virtio-scsi-single \
+      --ostype l26 --agent enabled=1 --serial0 socket --vga serial0 \
+      --description "[{{ _env }}] template {{ item.name }} (golden image, vmid {{ _tvmid }})"
+    qm set {{ _tvmid }} --scsi0 {{ tenant_templates_datastore_disk }}:0,import-from="$IMG"
+    qm set {{ _tvmid }} --ide2 {{ tenant_templates_datastore_disk }}:cloudinit
+    qm set {{ _tvmid }} --boot order=scsi0
+    qm template {{ _tvmid }}
+    echo "created"
+  args:
+    executable: /bin/bash
+  vars:
+    _tvmid: "{{ item.vmid + (vmid_offset | default(0) | int) }}"
+    _env: "{{ env | default('prod') }}"
+  register: _tmpl
+  changed_when: "'created' in _tmpl.stdout"
+  loop: "{{ tenant_templates }}"
+  loop_control:
+    label: "{{ item.name }} (vmid {{ item.vmid + (vmid_offset | default(0) | int) }})"
+
+# Le token n'a de droits que sur le pool « {{ tenant_templates_pool }} » : pour
+# pouvoir cloner un template, sa SOURCE doit y être rangée elle aussi.
+- name: "PVE — membres actuels du pool « {{ tenant_templates_pool }} »"
+  ansible.builtin.command: "pvesh get /pools/{{ tenant_templates_pool }} --output-format json"
+  register: _pool_get
+  changed_when: false
+
+- name: Calculer les vmid déjà dans le pool
+  ansible.builtin.set_fact:
+    _pool_member_vmids: "{{ (_pool_get.stdout | from_json).members | default([]) | map(attribute='vmid') | list }}"
+
+- name: "PVE — ajouter les templates manquants au pool « {{ tenant_templates_pool }} »"
+  ansible.builtin.command: "pvesh set /pools/{{ tenant_templates_pool }} --vms {{ item.vmid + (vmid_offset | default(0) | int) }}"
+  loop: "{{ tenant_templates }}"
+  loop_control:
+    label: "{{ item.name }} (vmid {{ item.vmid + (vmid_offset | default(0) | int) }})"
+  when: (item.vmid + (vmid_offset | default(0) | int)) not in _pool_member_vmids
+
+- name: PVE — catalogue disponible (os → vmid réel de l'env)
+  ansible.builtin.debug:
+    msg: >-
+      env={{ env | default('prod') }} offset={{ vmid_offset | default(0) }} :
+      {{ tenant_templates | map(attribute='name') | zip(tenant_templates
+         | map(attribute='vmid') | map('int') | list) | list }}
+      (vmid réel = base + offset)
+
+# ==================== 3. ACL DE CLONE SUR LES TEMPLATES ====================
+# User + token de provision de l'env courant, sur SES templates (les vmid doivent
+# exister -> APRÈS le build). Chaque env n'a d'ACL clone QUE sur ses propres
+# templates -> le token de l'env ne découvre (et ne clone) que ses golden images.
+- name: Scopes de l'env courant (filtrés)
+  ansible.builtin.set_fact:
+    _clone_scopes: "{{ tenant_scopes | selectattr('name', 'equalto', env | default('prod')) | list }}"
+
+- name: "PVE — garantir le rôle de clone « {{ tenant_templates_clone_role }} » (VM.Clone + VM.Audit)"
+  ansible.builtin.command: "pveum role modify {{ tenant_templates_clone_role }} -privs 'VM.Clone VM.Audit'"
+  register: _clone_role_mod
+  failed_when: false
+  changed_when: false
+
+- name: PVE — créer le rôle de clone s'il n'existe pas
+  ansible.builtin.command: "pveum role add {{ tenant_templates_clone_role }} -privs 'VM.Clone VM.Audit'"
+  when: _clone_role_mod.rc != 0
+
+- name: PVE — ACL clone du USER de provision (scope × template)
+  ansible.builtin.command: >-
+    pveum aclmod /vms/{{ item.1.vmid + (vmid_offset | default(0) | int) }}
+    -user {{ item.0.prefix }}tenants@pve -role {{ tenant_templates_clone_role }}
+  loop: "{{ _clone_scopes | product(tenant_templates) | list }}"
+  loop_control:
+    label: "{{ item.0.name }} × {{ item.1.name }} (vmid {{ item.1.vmid + (vmid_offset | default(0) | int) }})"
+  changed_when: false
+
+- name: PVE — ACL clone du TOKEN de provision (scope × template)
+  ansible.builtin.command: >-
+    pveum aclmod /vms/{{ item.1.vmid + (vmid_offset | default(0) | int) }}
+    -token '{{ item.0.prefix }}tenants@pve!ci' -role {{ tenant_templates_clone_role }}
+  loop: "{{ _clone_scopes | product(tenant_templates) | list }}"
+  loop_control:
+    label: "{{ item.0.name }} × {{ item.1.name }} (vmid {{ item.1.vmid + (vmid_offset | default(0) | int) }})"
+  changed_when: false
+
+# ==================== 4. TOKENS WEBUI BORNÉS ===============================
+# (scope de l'env) × webui_token_types : user dédié par env (scope.prefix), ACL
+# scopée au pool de l'env, secret affiché pour le SOPS de l'env. loop_var = `pair`
+# (PAS `item`) : webui_token_one.yml a ses propres boucles sur `item`.
+- name: Token webui (env courant × type)
+  ansible.builtin.include_tasks: webui_token_one.yml
+  loop: "{{ (tenant_scopes | selectattr('name', 'equalto', env | default('prod')) | list) | product(webui_token_types) | list }}"
+  loop_control:
+    loop_var: pair
+    label: "{{ pair.0.name }} / {{ pair.1.token_id }}"
+
+# ==================== RÉSUMÉ SOPS (fin de play) ===========================
+# Les secrets de token ne sont récupérables qu'à la CRÉATION -> chaque mint les a REécrits
+# automatiquement dans le SOPS de l'env (sops set, delegate localhost). Ici on ne fait que
+# LISTER les clés touchées (jamais les secrets). deploy.sh committe + pousse le fichier.
+- name: "SOPS — clés (re)écrites automatiquement ce run"
+  ansible.builtin.debug:
+    msg: >-
+      SOPS de l'env {{ env | default('prod') }} mis à jour : {{ _sops_written | join(', ') }}.
+      deploy.sh committe + pousse le fichier chiffré (comme le state tofu).
+  when: _sops_written | length > 0
+
+- name: "SOPS — rien à écrire (aucun token (re)minté)"
+  ansible.builtin.debug:
+    msg: "Aucun token (re)minté ce run -> SOPS inchangé."
+  when: _sops_written | length == 0

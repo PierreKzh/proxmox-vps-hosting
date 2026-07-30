@@ -1,0 +1,82 @@
+---
+# Un scope tenant pour l'environnement `scope` : pool + user + ACL + token de provision
+# (runner). Idempotent. L'ACL de CLONE (templates) est différée à la section clone de
+# scope.yml (les vmid doivent exister). Le user de provision = « {{ scope.prefix }}tenants@pve »
+# (prefix distinct par env -> pas de collision de token).
+# `_pve_pool_ids` / `_pve_user_ids` viennent de scope.yml (état lu une fois ;
+# les scopes ont des noms distincts, donc pas de dépendance intra-boucle).
+
+- name: "[{{ scope.name }}] Pool « {{ scope.pool }} »"
+  ansible.builtin.command: "pveum pool add {{ scope.pool }} --comment '[{{ scope.name }}] VM des locataires'"
+  when: scope.pool not in _pve_pool_ids
+
+- name: "[{{ scope.name }}] User « {{ scope.prefix }}tenants@pve »"
+  ansible.builtin.command: >-
+    pveum user add {{ scope.prefix }}tenants@pve
+    --comment '[{{ scope.name }}] Provisioning tenants (token CI)'
+  when: (scope.prefix ~ 'tenants@pve') not in _pve_user_ids
+
+- name: "[{{ scope.name }}] ACL user (pool + storage)"
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - "pveum aclmod /pool/{{ scope.pool }} -user {{ scope.prefix }}tenants@pve -role {{ tenant_token_role }}"
+    - "pveum aclmod /storage/{{ tenant_token_disk_datastore }} -user {{ scope.prefix }}tenants@pve -role {{ tenant_token_role }}"
+  changed_when: false
+
+- name: "[{{ scope.name }}] ACL SDN user (bridges tenant)"
+  ansible.builtin.command: "pveum aclmod /sdn/zones/localnetwork/{{ item }} -user {{ scope.prefix }}tenants@pve -role {{ tenant_token_role }}"
+  loop: "{{ tenant_token_bridges }}"
+  changed_when: false
+
+# --- Token de provision (runner) : minté ICI (plus de delegate depuis le runner) ---
+- name: "[{{ scope.name }}] Tokens existants du user de provision"
+  ansible.builtin.command: "pveum user token list {{ scope.prefix }}tenants@pve --output-format json"
+  register: _prov_tokens
+  changed_when: false
+
+- name: "[{{ scope.name }}] Créer le token de provision + afficher (À COPIER dans SOPS)"
+  when: "'ci' not in (_prov_tokens.stdout | from_json | map(attribute='tokenid') | list)"
+  block:
+    - name: "[{{ scope.name }}] Générer {{ scope.prefix }}tenants@pve!ci (privsep=1)"
+      ansible.builtin.command: >-
+        pveum user token add {{ scope.prefix }}tenants@pve ci --privsep 1 --output-format json
+      register: _prov_create
+
+    # Réécrit le token dans le SOPS de l'env, SUR LA MACHINE DE CONTRÔLE (delegate
+    # localhost : c'est là que vivent le fichier + la clé age). argv -> aucun quoting
+    # shell ; chdir=racine du repo pour que sops trouve .sops.yaml (règle par env).
+    - name: "[{{ scope.name }}] Écrire le token de provision dans SOPS (auto)"
+      ansible.builtin.command:
+        argv:
+          - sops
+          - set
+          - "variables/{{ scope.secrets_file }}"
+          - '["tenant_provision_token"]'
+          - '"{{ (_prov_create.stdout | from_json)["full-tokenid"] }}={{ (_prov_create.stdout | from_json).value }}"'
+        chdir: "{{ playbook_dir }}/../.."
+      delegate_to: localhost
+      no_log: true
+
+    - name: "[{{ scope.name }}] Noter la clé SOPS (re)écrite"
+      ansible.builtin.set_fact:
+        _sops_written: "{{ _sops_written | default([]) + ['tenant_provision_token'] }}"
+
+- name: "[{{ scope.name }}] Note si le token de provision existe déjà"
+  ansible.builtin.debug:
+    msg: >-
+      Token {{ scope.prefix }}tenants@pve!ci déjà présent (secret non récupérable).
+      Régénérer : pveum user token remove {{ scope.prefix }}tenants@pve ci puis relancer.
+  when: "'ci' in (_prov_tokens.stdout | from_json | map(attribute='tokenid') | list)"
+
+# --- ACL du TOKEN de provision (privsep=1 -> perms effectives = user ∩ token) ---
+- name: "[{{ scope.name }}] ACL token provision (pool + storage)"
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - "pveum aclmod /pool/{{ scope.pool }} -token '{{ scope.prefix }}tenants@pve!ci' -role {{ tenant_token_role }}"
+    - "pveum aclmod /storage/{{ tenant_token_disk_datastore }} -token '{{ scope.prefix }}tenants@pve!ci' -role {{ tenant_token_role }}"
+  changed_when: false
+
+- name: "[{{ scope.name }}] ACL SDN token provision (bridges tenant)"
+  ansible.builtin.command: "pveum aclmod /sdn/zones/localnetwork/{{ item }} -token '{{ scope.prefix }}tenants@pve!ci' -role {{ tenant_token_role }}"
+  loop: "{{ tenant_token_bridges }}"
+  changed_when: false

@@ -1,0 +1,31 @@
+---
+# Configure la VM runner GitHub Actions self-hosted. Connexion via le pare-feu
+# (ProxyJump). Le runner provisionne les tenants via un token Proxmox scopé et
+# les brokers du pare-feu ; ses flux et son accès broker sont composés côté
+# pare-feu depuis host_vars/runner.yml et le default firewall_runner_broker_pubkey.
+#   ansible-playbook playbooks/runner.yml
+#
+- name: Configurer le runner (GitHub Actions self-hosted)
+  hosts: runner
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+      tags: [always]
+
+    - name: Récupérer les facts
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - runner

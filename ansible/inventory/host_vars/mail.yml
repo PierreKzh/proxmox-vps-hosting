@@ -1,0 +1,21 @@
+---
+# Relais mail (LXC root). Les flux sont déclarés ici et composés par le rôle firewall.
+
+# Utilisateur Ansible = root → root par clé (le défaut du rôle ssh est "no").
+ssh_permit_root_login: "prohibit-password"
+
+exposed_flows:
+  - chain: forward
+    iif: home
+    saddr: "{{ machines.pve.host }}"
+    oif: infra
+    daddr: "{{ machines.mail.host }}"
+    proto: tcp
+    dport: 25
+    comment: "PVE(home) -> relais SMTP:25"
+  - chain: forward
+    iif: infra
+    saddr: "{{ machines.mail.host }}"
+    proto: tcp
+    dport: "{{ mail_relay.smtp_port }}"
+    comment: "relais -> SMTP externe (submission)"

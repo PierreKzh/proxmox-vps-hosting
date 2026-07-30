@@ -1,0 +1,75 @@
+---
+# Déploie le script de mise à jour DNS + un timer systemd qui le lance périodiquement.
+
+- name: Vérifier que le domaine et le token sont renseignés
+  ansible.builtin.assert:
+    that:
+      - dyndns_domain | length > 0
+      - dyndns_token | length > 0
+    fail_msg: >-
+      dyndns_domain (= webui.public_host) et dyndns_token (variables/env/secrets.<env>.sops.yml) sont requis.
+
+- name: Installer curl (Debian — apt)
+  ansible.builtin.apt:
+    name: curl
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_os_family == 'Debian'
+
+- name: Installer curl (Arch/PiKVM — pacman)
+  community.general.pacman:
+    name: curl
+    state: present
+  when: ansible_os_family == 'Archlinux'
+
+- name: Créer le dossier DNS
+  ansible.builtin.file:
+    path: "{{ dyndns_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Déposer le script de mise à jour
+  ansible.builtin.template:
+    src: dyndns-update.sh.j2
+    dest: "{{ dyndns_dir }}/dyndns-update.sh"
+    owner: root
+    group: root
+    mode: "0750"          # contient le token : non lisible par tous
+
+- name: Déposer le service systemd
+  ansible.builtin.template:
+    src: dyndns.service.j2
+    dest: /etc/systemd/system/dyndns.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Recharger systemd
+
+- name: Déposer le timer systemd
+  ansible.builtin.template:
+    src: dyndns.timer.j2
+    dest: /etc/systemd/system/dyndns.timer
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Recharger systemd
+
+- name: Activer et démarrer le timer
+  ansible.builtin.systemd:
+    name: dyndns.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Lancer une première mise à jour maintenant
+  ansible.builtin.command: "{{ dyndns_dir }}/dyndns-update.sh"
+  register: dyndns_first
+  changed_when: false
+  failed_when: false
+
+- name: Résultat de la première mise à jour
+  ansible.builtin.debug:
+    msg: "{{ dyndns_first.stdout | default('(pas de sortie)') }}"

@@ -1,0 +1,7 @@
+---
+# Fuseau horaire appliqué à toutes les machines (rôle base).
+system_timezone: "Europe/Paris"
+
+# Disposition clavier de la console (noVNC / VT). En SSH, c'est le clavier du
+# client qui s'applique, pas celui-ci.
+console_keymap: "fr"

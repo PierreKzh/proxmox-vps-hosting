@@ -1,0 +1,80 @@
+---
+# (1) Notifications Proxmox : la cible « mail-to-root » envoie à l'email de
+# root@pam via le sendmail local -> relais -> Gmail. On renseigne donc l'email.
+- name: Détecter pveum (Proxmox ; chemin variable selon version)
+  ansible.builtin.shell: command -v pveum
+  register: sup_pveum
+  changed_when: false
+  failed_when: false
+
+- name: Lire les utilisateurs PVE (email actuel de root@pam)
+  ansible.builtin.command: pveum user list --output-format json
+  register: sup_pve_users
+  changed_when: false
+  when: sup_pveum.rc == 0
+
+- name: Définir l'email de root@pam (-> notifications Proxmox vers le relais)
+  ansible.builtin.command: "pveum user modify root@pam --email {{ supervision_alert_to }}"
+  when:
+    - sup_pveum.rc == 0
+    - (sup_pve_users.stdout | from_json | selectattr('userid', 'equalto', 'root@pam')
+       | map(attribute='email') | first | default('')) != supervision_alert_to
+
+# (2) Mail à chaque démarrage du serveur.
+- name: Script de notification au démarrage
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/boot-mail-notify.sh
+    owner: root
+    group: root
+    mode: "0755"
+    content: |
+      #!/bin/bash
+      # Géré par Ansible (rôle supervision) : mail à chaque démarrage du serveur.
+      # Au boot, le pare-feu (VM) et le relais (LXC) démarrent APRÈS le PVE : on
+      # attend que le relais soit joignable (max ~2 min) avant d'envoyer, sinon le
+      # mail tomberait en "No route to host" (file d'attente + réessais lents).
+      relay="{{ machines.mail.host }}"
+      for _ in $(seq 1 40); do
+        timeout 2 bash -c "</dev/tcp/$relay/25" 2>/dev/null && break
+        sleep 3
+      done
+      to="{{ supervision_boot_mail_to }}"
+      {
+        echo "To: $to"
+        echo "Subject: [$(hostname)] démarrage du serveur"
+        echo ""
+        echo "Le serveur $(hostname) vient de démarrer."
+        echo "Date   : $(date)"
+        echo "Uptime : $(uptime -p 2>/dev/null || true)"
+      } | /usr/sbin/sendmail -t
+  when: supervision_boot_mail_enabled | bool
+
+- name: Service systemd — mail au démarrage
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/boot-mail-notify.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle supervision).
+      [Unit]
+      Description=Notification mail au démarrage du serveur
+      After=network-online.target postfix.service infra-route.service
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/boot-mail-notify.sh
+
+      [Install]
+      WantedBy=multi-user.target
+  when: supervision_boot_mail_enabled | bool
+
+# enabled seulement (pas 'started') : on ne veut PAS envoyer de mail à chaque run
+# Ansible, juste au prochain démarrage du serveur.
+- name: Activer le service de mail au démarrage
+  ansible.builtin.systemd:
+    name: boot-mail-notify.service
+    enabled: true
+    daemon_reload: true
+  when: supervision_boot_mail_enabled | bool

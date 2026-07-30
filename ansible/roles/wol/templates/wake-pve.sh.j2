@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Réveille le serveur Proxmox par magic packet (Wake-on-LAN).
+# Usage : {{ wol_script_path }}
+set -euo pipefail
+
+PVE_MAC="{{ wol_pve_mac }}"
+BROADCAST="{{ wol_broadcast }}"
+
+echo "Envoi du magic packet à ${PVE_MAC} (broadcast ${BROADCAST})..."
+wol -i "${BROADCAST}" "${PVE_MAC}"
+echo "Paquet envoyé. Le PVE devrait démarrer s'il était éteint et que le WoL"
+echo "est activé dans son BIOS/UEFI et sur sa carte réseau."

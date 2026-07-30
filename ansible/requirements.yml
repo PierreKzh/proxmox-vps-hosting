@@ -1,0 +1,7 @@
+---
+# Collections Ansible nécessaires.
+# Installe-les avec :  ansible-galaxy collection install -r requirements.yml
+collections:
+  - name: ansible.posix      # module sysctl
+  - name: community.general  # utilitaires divers
+  - name: community.sops     # déchiffrement des secrets SOPS (load_vars)

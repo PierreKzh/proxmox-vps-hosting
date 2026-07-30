@@ -1,0 +1,110 @@
+---
+# ===========================================================================
+# VM WireGuard d'accès à l'infra (réseau infra). Réutilise le rôle 'wireguard'
+# avec une config distincte du PiKVM (port, subnet, filtrage par IP).
+# ===========================================================================
+
+# --- WireGuard serveur ---
+wireguard_port: "{{ networks.vpn_infra.listen_port }}"          # 51820
+wireguard_address: "{{ networks.vpn_infra.server_ip }}/{{ networks.vpn_infra.subnet | regex_replace('^.*/', '') }}"
+wireguard_subnet: "{{ networks.vpn_infra.subnet }}"
+
+# Interface de sortie pour le NAT (la NIC physique de la VM dans l'infra).
+wireguard_nat_interface: "{{ machines.vpn_infra.infra_interface }}"     # eth0
+wireguard_enable_nat: true
+
+# --- Filtrage par IP : seuls les peers 'allowed_to_route' atteignent l'infra ---
+wireguard_restrict_routing: true
+wireguard_routed_networks:
+  - "{{ networks.infra.subnet }}"     # 10.110.0.0/24 (infra)
+  - "{{ networks.home.subnet }}"       # 192.168.50.0/24 (LAN home)
+
+# Masquerade CIBLÉ : on masque uniquement vers le réseau infra (ses hôtes ne
+# savent pas router vers 10.109.0.0/24). Vers HOME, on NE masque PAS : le client
+# VPN garde son IP (10.109.0.x), pour que le pare-feu n'autorise que la connexion
+# VPN — pas la VM entière. Le retour passe par la route statique du pare-feu.
+wireguard_masquerade_networks:
+  - "{{ networks.infra.subnet }}"     # 10.110.0.0/24
+
+# NB : la VM ne filtre PAS les ports. Le filtrage inter-réseau (fermé -> home,
+# limité à ton IP VPN + ports d'admin) est fait UNIQUEMENT par le pare-feu
+# (cf. vpn_admin_ports + les exposed_flows de ce host). La VM ne fait que :
+# filtrer QUI route (peers
+# allowed_to_route) + masquer le trafic vers l'infra.
+
+
+# Sudo avec mot de passe (pas de NOPASSWD) : mdp de 'debian' (= vpn_password,
+# défini par cloud-init). Secret dans variables/env/secrets.<env>.sops.yml.
+ansible_become_password: "{{ vpn_password | default(omit) }}"
+
+# Clé privée WG STABLE (depuis variables/env/secrets.<env>.sops.yml) → la pubkey ne
+# change pas quand on recrée la VM, donc le client ne reconfigure jamais son tunnel.
+wireguard_server_private_key: "{{ vpn_wg_private_key }}"
+
+# --- Peers (clients) : clé PUBLIQUE fournie par le client. 'allowed_to_route' =
+#     ce peer atteint l'infra + le home (les autres se connectent sans router). ---
+wireguard_peers:
+  - name: laptop
+    address: "10.109.0.2"
+    public_key: "REPLACE_WITH_CLIENT_PUBLIC_KEY"
+    allowed_to_route: true
+
+# Flux pare-feu (modèle PULL : composés par le rôle firewall via hostvars).
+# IP VPN autorisées à joindre le home : dérivées des peers 'allowed_to_route'.
+vpn_admin_ips: "{{ wireguard_peers | selectattr('allowed_to_route', 'defined') | selectattr('allowed_to_route') | map(attribute='address') | list }}"
+# Ports d'admin ouverts à ces IP vers le home : 22, 80, 443, 8006 (interface PVE).
+vpn_admin_ports: [22, 80, 443, 8006]
+
+# DÉCLARATIONS lues par le rôle firewall (modèle PULL) :
+#   exposed_flows      -> chaînes input/forward de table inet site
+#   exposed_nat        -> chaînes prerouting (DNAT WG) / postrouting (masquerade)
+#   exposed_fw_routes  -> route retour vers le subnet VPN (trafic VPN->home non masqué)
+exposed_flows:
+  - chain: input
+    iif: infra
+    saddr: "{{ vpn_admin_ips }}"
+    proto: tcp
+    dport: 22
+    comment: "SSH admin depuis les IP VPN"
+  - chain: forward
+    iif: infra
+    saddr: "{{ vpn_admin_ips }}"
+    daddr: "{{ networks.home.subnet }}"
+    proto: tcp
+    dport: "{{ vpn_admin_ports }}"
+    comment: "admin VPN -> home (ports d'admin)"
+  - chain: forward
+    iif: infra
+    saddr: "{{ vpn_admin_ips }}"
+    daddr: "{{ networks.home.subnet }}"
+    proto: icmp
+    comment: "ping admin VPN -> home"
+  - chain: forward
+    iif: home
+    oif: infra
+    daddr: "{{ machines.vpn_infra.host }}"
+    proto: udp
+    dport: "{{ networks.vpn_infra.listen_port }}"
+    comment: "WireGuard entrant (DNAT) -> VM vpn"
+
+exposed_nat:
+  - type: dnat
+    iif: home
+    proto: udp
+    dport: "{{ networks.vpn_infra.listen_port }}"
+    to: "{{ machines.vpn_infra.host }}"
+  - type: masquerade
+    oif: home
+    saddr: "{{ vpn_admin_ips }}"
+  - type: masquerade
+    oif: infra
+    daddr: "{{ machines.vpn_infra.host }}"
+    proto: udp
+    dport: "{{ networks.vpn_infra.listen_port }}"
+
+exposed_fw_routes:
+  - subnet: "{{ networks.vpn_infra.subnet }}"
+    via: "{{ machines.vpn_infra.host }}"
+
+# Réseaux que le client route dans le tunnel (infra + home).
+wireguard_client_allowed_ips: "{{ networks.infra.subnet }}, {{ networks.home.subnet }}"

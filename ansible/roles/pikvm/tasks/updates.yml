@@ -1,0 +1,22 @@
+---
+# ≈ rôle updates, version Arch. Mise à jour du système PiKVM = `pacman -Syu`.
+# DÉSACTIVÉE par défaut (pikvm_upgrade=false) : mettre à jour l'OS PiKVM est une
+# opération sensible (souvent un reboot, parfois des changements kvmd). On l'active
+# explicitement quand on décide de faire la montée de version.
+
+- name: Mettre à jour le système (pacman -Syu)
+  community.general.pacman:
+    update_cache: true
+    upgrade: true
+  register: pikvm_pacman
+  until: pikvm_pacman is succeeded
+  retries: 3
+  delay: 10                # résilience aux blips réseau/miroir
+  when: pikvm_upgrade | bool
+
+- name: Mises à jour système ignorées
+  ansible.builtin.debug:
+    msg: >-
+      pacman -Syu NON exécuté (pikvm_upgrade=false). Pour mettre à jour l'OS PiKVM,
+      relance avec -e pikvm_upgrade=true (prévois un reboot).
+  when: not (pikvm_upgrade | bool)

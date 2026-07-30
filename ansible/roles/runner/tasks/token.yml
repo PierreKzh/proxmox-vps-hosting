@@ -1,0 +1,31 @@
+---
+# Dépose les creds du provider bpg/proxmox sur le runner (credentials.auto.tfvars,
+# auto-chargé par tofu). Le TOKEN de provision est minté par le rôle proxmox (sur le
+# PVE, pour TOUS les envs) et vit dans SOPS sous `tenant_provision_token` -> ici on ne
+# fait QUE le déposer. Plus de `delegate_to pve`, plus de mint/ACL côté runner (tout
+# est dans le rôle proxmox). Le token reste sur le runner, jamais dans le repo tenant.
+
+- name: Runner — le token de provision est présent (SOPS) ?
+  ansible.builtin.assert:
+    that: (tenant_provision_token | default('')) | length > 0
+    fail_msg: >-
+      tenant_provision_token absent de {{ secrets_file }}. Mint-le d'abord :
+      `ansible-playbook playbooks/proxmox.yml` (affiche le token) puis colle-le dans
+      variables/{{ secrets_file }} (clé tenant_provision_token = « user!ci=SECRET »).
+    quiet: true
+
+- name: Runner — déposer les creds du provider Proxmox (.auto.tfvars)
+  ansible.builtin.copy:
+    dest: "{{ tenant_token_cred_file }}"
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0600"
+    content: |
+      # Géré par Ansible (rôle runner / token.yml) — creds du provider bpg/proxmox
+      # + passphrase du state. Auto-chargé par tofu (*.auto.tfvars). Reste sur le
+      # runner, jamais dans le repo tenant. Token minté par le rôle proxmox -> SOPS.
+      proxmox_endpoint  = {{ tenant_token_endpoint | to_json }}
+      proxmox_api_token = {{ tenant_provision_token | to_json }}
+      proxmox_insecure  = true
+      state_passphrase  = {{ tenant_state_passphrase | to_json }}
+  no_log: true

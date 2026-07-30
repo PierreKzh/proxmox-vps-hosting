@@ -1,0 +1,70 @@
+---
+# Postfix local -> relais. Surgical (postconf) pour ne pas casser la conf Proxmox.
+
+- name: Installer bsd-mailx (commande `mail` pour les scripts/NUT)
+  ansible.builtin.apt:
+    name: bsd-mailx
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: mc_apt
+  until: mc_apt is succeeded
+  retries: 5
+  delay: 10
+
+# Le PVE (home) n'a pas de route vers l'infra : il doit router vers 10.110.0.0/24
+# via le pare-feu (son IP home) pour atteindre le relais. Unité systemd dédiée
+# (persistante au reboot). Le pare-feu, lui, ne laisse passer que PVE -> relais:25.
+- name: Route statique PVE -> réseau infra (via le pare-feu)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/infra-route.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle mail_client).
+      [Unit]
+      Description=Route statique vers le reseau infra (via le pare-feu)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/sbin/ip route replace {{ networks.infra.subnet }} via {{ machines.fw.host }}
+      ExecStop=/sbin/ip route del {{ networks.infra.subnet }} via {{ machines.fw.host }}
+
+      [Install]
+      WantedBy=multi-user.target
+  register: mc_route
+
+- name: Activer et démarrer la route infra
+  ansible.builtin.systemd:
+    name: infra-route.service
+    enabled: true
+    state: "{{ 'restarted' if mc_route is changed else 'started' }}"
+    daemon_reload: true
+
+- name: Lire le relayhost Postfix actuel
+  ansible.builtin.command: postconf -h relayhost
+  register: mc_relayhost_cur
+  changed_when: false
+
+- name: Pointer Postfix vers le LXC relais
+  ansible.builtin.command: "postconf -e 'relayhost = {{ mail_client_relayhost }}'"
+  when: mc_relayhost_cur.stdout | trim != mail_client_relayhost
+  notify: Redémarrer Postfix
+
+- name: Alias root -> adresse d'alerte
+  ansible.builtin.lineinfile:
+    path: /etc/aliases
+    regexp: '^root:'
+    line: "root: {{ mail_client_alert_to }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reconstruire les alias
+
+- name: Appliquer (newaliases + restart si besoin)
+  ansible.builtin.meta: flush_handlers

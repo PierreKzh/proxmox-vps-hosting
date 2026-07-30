@@ -1,0 +1,17 @@
+---
+# Fuseau horaire uniforme. Méthode native (lien /etc/localtime + /etc/timezone) :
+# fonctionne partout, y compris en conteneur LXC, sans dépendre de timedatectl.
+- name: Fuseau horaire — lien /etc/localtime
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ system_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+
+- name: Fuseau horaire — /etc/timezone
+  ansible.builtin.copy:
+    content: "{{ system_timezone }}\n"
+    dest: /etc/timezone
+    owner: root
+    group: root
+    mode: "0644"

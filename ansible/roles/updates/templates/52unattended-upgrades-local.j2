@@ -1,0 +1,32 @@
+// Géré par Ansible (rôle updates). Patchs de SÉCURITÉ automatiques.
+// On n'applique QUE le pocket -security (pas de dist-upgrade) pour fermer les
+// CVEs en minimisant la casse. Les montées de version complètes restent manuelles
+// (rebuild). Pour élargir, on ajouterait une ligne codename}-updates ci-dessous.
+Unattended-Upgrade::Origins-Pattern {
+    "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+
+{% if updates_unattended_blacklist | length > 0 %}
+// Paquets figés (jamais mis à jour automatiquement).
+Unattended-Upgrade::Package-Blacklist {
+{% for pkg in updates_unattended_blacklist %}
+    "{{ pkg }}";
+{% endfor %}
+};
+{% endif %}
+
+Unattended-Upgrade::AutoFixInterruptedDpkg "true";
+Unattended-Upgrade::MinimalSteps "true";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "{{ 'true' if updates_autoremove | bool else 'false' }}";
+
+// Reboot auto si un patch l'exige (kernel), dans une fenêtre décalée par hôte.
+Unattended-Upgrade::Automatic-Reboot "{{ 'true' if updates_unattended_reboot | bool else 'false' }}";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "{{ updates_unattended_reboot_time }}";
+
+{% if updates_unattended_mail | length > 0 %}
+// Compte-rendu par mail (nécessite un MTA qui relaie — cf. rôle mail_client).
+Unattended-Upgrade::Mail "{{ updates_unattended_mail }}";
+Unattended-Upgrade::MailReport "on-change";
+{% endif %}

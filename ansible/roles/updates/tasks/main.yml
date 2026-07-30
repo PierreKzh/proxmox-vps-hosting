@@ -1,0 +1,111 @@
+---
+# Deux volets (cf. defaults) : upgrade one-shot au run Ansible + installation du
+# daemon unattended-upgrades qui applique ensuite les patchs de sécurité tout seul.
+
+# --- 1) Upgrade one-shot (au run Ansible) ------------------------------------
+- name: Mettre à jour le cache APT et upgrader les paquets
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: "{{ updates_upgrade_type }}"
+    cache_valid_time: 3600
+  register: updates_apt
+  until: updates_apt is succeeded
+  retries: 5
+  delay: 10               # résilience aux blips réseau/miroir juste après un rebuild
+  when: updates_apply_now | bool
+
+- name: Supprimer les paquets devenus inutiles (autoremove)
+  ansible.builtin.apt:
+    autoremove: true
+  when:
+    - updates_apply_now | bool
+    - updates_autoremove | bool
+
+# --- 2) Mises à jour de sécurité automatiques (unattended-upgrades) -----------
+- name: Volet unattended-upgrades
+  when: updates_unattended | bool
+  block:
+    - name: Installer unattended-upgrades
+      ansible.builtin.apt:
+        name:
+          - unattended-upgrades
+          - apt-listchanges   # journalise les changelogs des paquets appliqués
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      register: uu_apt
+      until: uu_apt is succeeded
+      retries: 5
+      delay: 10
+
+    - name: Activer les vérifications apt quotidiennes (téléchargement + application)
+      ansible.builtin.template:
+        src: 20auto-upgrades.j2
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Configurer unattended-upgrades (sécurité + reboot fenêtré)
+      ansible.builtin.template:
+        src: 52unattended-upgrades-local.j2
+        dest: /etc/apt/apt.conf.d/52unattended-upgrades-local
+        owner: root
+        group: root
+        mode: "0644"
+
+    # Le timer Debian par défaut applique les MAJ vers 06:00 : on le décale la nuit
+    # (drop-in systemd) pour que patchs + reboot éventuel tombent hors usage.
+    - name: Créer le dossier de surcharge du timer apt-daily-upgrade
+      ansible.builtin.file:
+        path: /etc/systemd/system/apt-daily-upgrade.timer.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Décaler l'application des MAJ la nuit (drop-in du timer)
+      ansible.builtin.template:
+        src: apt-daily-upgrade-override.conf.j2
+        dest: /etc/systemd/system/apt-daily-upgrade.timer.d/override.conf
+        owner: root
+        group: root
+        mode: "0644"
+      register: uu_timer_override
+
+    - name: Recharger systemd si le drop-in a changé
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: uu_timer_override is changed
+
+    - name: Activer les timers apt (téléchargement quotidien + application de nuit)
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - apt-daily.timer
+        - apt-daily-upgrade.timer
+
+# --- Reboot requis par l'upgrade one-shot ------------------------------------
+- name: Vérifier si un redémarrage est requis
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: updates_reboot_required
+
+- name: Redémarrer l'hôte si nécessaire (one-shot)
+  ansible.builtin.reboot:
+  when:
+    - updates_apply_now | bool
+    - updates_reboot_if_required | bool
+    - updates_reboot_required.stat.exists
+
+- name: Signaler qu'un redémarrage est requis (non automatique)
+  ansible.builtin.debug:
+    msg: >-
+      Un redémarrage est requis (kernel/libs). unattended-upgrades le fera dans sa
+      fenêtre ({{ updates_unattended_reboot_time }}) si updates_unattended_reboot,
+      sinon reboote l'hôte à la main quand tu peux.
+  when:
+    - not (updates_reboot_if_required | bool)
+    - updates_reboot_required.stat.exists

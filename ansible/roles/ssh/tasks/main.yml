@@ -1,0 +1,76 @@
+---
+# Configure et durcit le service SSH sur les machines Debian (VM, LXC, PVE). Le
+# PiKVM (Arch) gère son propre sshd dans roles/pikvm.
+
+- name: Installer le serveur OpenSSH
+  ansible.builtin.apt:
+    name: openssh-server
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Récupérer l'état du service ssh
+  ansible.builtin.service_facts:
+
+# Certaines distributions Debian récentes activent SSH par socket
+# (ssh.socket), qui réserve le port 22 et entre en conflit avec ssh.service démarré
+# directement ("port 22 already in use"). On désactive le socket et on s'appuie sur
+# ssh.service classique.
+- name: Désactiver l'activation par socket de SSH (ssh.socket)
+  ansible.builtin.systemd:
+    name: ssh.socket
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Afficher l'état actuel du service ssh
+  ansible.builtin.debug:
+    msg: >-
+      ssh: state={{ ansible_facts.services['ssh.service'].state | default('inconnu') }}
+      enabled={{ ansible_facts.services['ssh.service'].status | default('inconnu') }}
+
+- name: S'assurer que ssh est démarré ET activé au boot (enabled)
+  ansible.builtin.service:
+    name: ssh
+    state: started
+    enabled: true
+
+# --- Clé publique d'administration (accès Ansible par clé) ------------------
+- name: Injecter la clé SSH publique d'administration
+  ansible.posix.authorized_key:
+    user: "{{ ansible_user }}"
+    key: "{{ admin_ssh_pubkey }}"
+    state: present
+  when: admin_ssh_pubkey | default('') | length > 0
+
+# NB : la politique sudo (mot de passe REQUIS, pas de NOPASSWD) est posée à la
+# CONSTRUCTION via cloud-init (vendor_data, drop-in 99-) pour les VMs. Ansible
+# fournit juste le mdp (ansible_become_password).
+
+# --- Durcissement léger via un drop-in (n'écrase pas sshd_config d'origine) ---
+- name: Déposer la configuration SSH durcie
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-ansible-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle ssh)
+      PermitRootLogin {{ ssh_permit_root_login }}
+      PasswordAuthentication {{ ssh_password_authentication }}
+      PubkeyAuthentication yes
+      X11Forwarding no
+  notify: Redémarrer ssh
+
+- name: Valider la configuration sshd avant tout redémarrage
+  ansible.builtin.command: sshd -t
+  changed_when: false
+
+# Vérifie que sshd écoute, EN LOCAL sur l'hôte cible (pas depuis le contrôleur) :
+# robuste y compris pour les machines du réseau infra joignables seulement via
+# le bastion (ProxyJump). sshd écoute sur 0.0.0.0 → 127.0.0.1 est valide.
+- name: Vérifier que SSH écoute bien (port {{ ansible_port | default(22) }})
+  ansible.builtin.wait_for:
+    port: "{{ ansible_port | default(22) }}"
+    host: "127.0.0.1"
+    timeout: 10

@@ -1,0 +1,15 @@
+# {{ ansible_managed }}
+# Réveille le back CHAQUE HEURE ; c'est le balayage (endpoint interne) qui sauvegarde les VM
+# dont le planning HEBDOMADAIRE (jour+heure choisis par le client) tombe sur l'heure courante.
+# RandomizedDelaySec reste < 1 h (l'heure de déclenchement doit correspondre à l'heure planifiée).
+# Persistent=false : pas de rattrapage (un rattrapage tournerait à la mauvaise heure).
+[Unit]
+Description=WebUI — planificateur de sauvegarde (balayage horaire)
+
+[Timer]
+OnCalendar={{ webui_backup_schedule }}
+RandomizedDelaySec=300
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# ===========================================================================
+# DISPATCHER « revproxy-broker » — cible du forced-command de la clé du runner sur
+# le reverse-proxy (authorized_keys : command="revproxy-broker"). SEULE commande
+# que la clé peut lancer. Lit le VERBE dans $SSH_ORIGINAL_COMMAND et route vers le
+# broker (qui valide en sudo NOPASSWD scopé). Tout le reste est refusé.
+#
+#   sync     # < liste « domain backend_ip port https » sur stdin
+# ===========================================================================
+set -euo pipefail
+
+read -r -a args <<< "${SSH_ORIGINAL_COMMAND:-}"
+verb="${args[0]:-}"
+
+case "$verb" in
+  sync) exec sudo {{ revproxy_broker_dir }}/revproxy-sync sync ;;
+  *) echo "revproxy-broker: commande refusée ('$verb')" >&2; exit 2 ;;
+esac

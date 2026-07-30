@@ -1,0 +1,331 @@
+---
+# ===========================================================================
+# NODE FIXE du nœud Proxmox — add-only, IDEMPOTENT, INDÉPENDANT de l'env.
+# Posé une fois (par prod OU preprod, le 1er qui passe) ; rejoué = no-op.
+#   dépôts (no-subscription) · pools ZFS · datastores · token API tofu · WoL
+# api_token / WoL restent optionnels (proxmox_create_api_token / proxmox_enable_wol).
+# ===========================================================================
+
+# ============================ DÉPÔTS (deb822) ==============================
+# PVE 9 / Debian 13 Trixie : enterprise OFF, no-subscription ON.
+
+- name: Neutraliser les anciens dépôts au format .list (si présents)
+  ansible.builtin.copy:
+    dest: "/etc/apt/sources.list.d/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: "# Désactivé par Ansible (voir fichiers .sources).\n"
+  loop:
+    - pve-enterprise.list
+    - ceph.list
+  when: proxmox_disable_enterprise_repo | bool
+
+- name: Désactiver le dépôt enterprise PVE (.sources)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/pve-enterprise.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Désactivé par Ansible (pas d'abonnement entreprise).
+      Types: deb
+      URIs: https://enterprise.proxmox.com/debian/pve
+      Suites: {{ ansible_facts['distribution_release'] }}
+      Components: pve-enterprise
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+      Enabled: false
+  when: proxmox_disable_enterprise_repo | bool
+
+- name: Désactiver le dépôt enterprise Ceph (.sources)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/ceph.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Désactivé par Ansible (pas d'abonnement entreprise Ceph).
+      Types: deb
+      URIs: https://enterprise.proxmox.com/debian/ceph-squid
+      Suites: {{ ansible_facts['distribution_release'] }}
+      Components: enterprise
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+      Enabled: false
+  when: proxmox_disable_enterprise_repo | bool
+
+- name: Activer le dépôt no-subscription PVE (.sources)
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/pve-no-subscription.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible : dépôt PVE sans abonnement.
+      Types: deb
+      URIs: http://download.proxmox.com/debian/pve
+      Suites: {{ ansible_facts['distribution_release'] }}
+      Components: pve-no-subscription
+      Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+      Enabled: true
+  when: proxmox_enable_no_subscription_repo | bool
+
+- name: Mettre à jour le cache apt
+  ansible.builtin.apt:
+    update_cache: true
+
+- name: Appliquer les mises à jour (dist-upgrade)
+  ansible.builtin.apt:
+    upgrade: dist
+  when: proxmox_do_dist_upgrade | bool
+
+# ============================ POOLS ZFS ====================================
+# Miroir (RAID1) pour les VM + pool simple pour les backups. Idempotent :
+# un pool déjà présent n'est pas recréé (test via `zpool list`).
+
+- name: Lister les pools ZFS existants
+  ansible.builtin.command: zpool list -H -o name
+  register: zfs_existing_pools
+  changed_when: false
+  failed_when: false
+
+# --- Garde-fou : aucun disque cible ne doit porter de partition montée -------
+- name: Récupérer les disques porteurs du système (partitions montées)
+  ansible.builtin.shell: >-
+    lsblk -nro NAME,MOUNTPOINT,PKNAME | awk '$2 != "" {print $3}' | sort -u
+  register: zfs_mounted_parents
+  changed_when: false
+  when: proxmox_zfs_guard_system_disk | bool
+
+- name: Refuser tout disque cible hébergeant un montage (sécurité)
+  ansible.builtin.assert:
+    that:
+      - (item | basename) not in zfs_mounted_parents.stdout_lines
+    fail_msg: >-
+      Le disque {{ item }} porte une partition montée (système ?) : création de
+      pool ANNULÉE. Vérifie `lsblk` ou mets proxmox_zfs_guard_system_disk=false
+      en connaissance de cause.
+  loop: "{{ proxmox_pool_vm_disks + proxmox_pool_backup_disks }}"
+  when: proxmox_zfs_guard_system_disk | bool
+
+- name: Créer le pool VM en miroir (RAID1 ZFS)
+  ansible.builtin.command: >-
+    zpool create -f -o ashift=12
+    -O compression=lz4 -O atime=off
+    {{ proxmox_pool_vm_name }} mirror {{ proxmox_pool_vm_disks | join(' ') }}
+  when: proxmox_pool_vm_name not in zfs_existing_pools.stdout_lines
+
+- name: Créer le pool de backup (1 disque)
+  ansible.builtin.command: >-
+    zpool create -f -o ashift=12
+    -O compression=lz4 -O atime=off
+    {{ proxmox_pool_backup_name }} {{ proxmox_pool_backup_disks | join(' ') }}
+  when: proxmox_pool_backup_name not in zfs_existing_pools.stdout_lines
+
+# ============================ DATASTORES ===================================
+# On lit la liste COMPLÈTE des storages déclarés (pas seulement les actifs)
+# pour des tests de présence fiables et idempotents.
+
+- name: Lister les storages déclarés
+  ansible.builtin.command: pvesh get /storage --output-format json
+  register: pve_storages_raw
+  changed_when: false
+
+- name: Extraire les IDs de storage
+  ansible.builtin.set_fact:
+    pve_storage_ids: "{{ pve_storages_raw.stdout | from_json | map(attribute='storage') | list }}"
+
+- name: Déclarer le datastore VM (zfspool sur le miroir)
+  ansible.builtin.command: >-
+    pvesm add zfspool {{ proxmox_storage_vm_id }}
+    -pool {{ proxmox_pool_vm_name }}
+    -content images,rootdir
+    -sparse 1
+  when: proxmox_storage_vm_id not in pve_storage_ids
+
+- name: Créer le dossier de dump sur le pool backup
+  ansible.builtin.file:
+    path: "{{ proxmox_storage_backup_path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Déclarer le datastore de backup (dir)
+  ansible.builtin.command: >-
+    pvesm add dir {{ proxmox_storage_backup_id }}
+    -path {{ proxmox_storage_backup_path }}
+    -content backup
+  when: proxmox_storage_backup_id not in pve_storage_ids
+
+- name: Retirer le storage ZFS local (pas de VM sur le disque système)
+  ansible.builtin.command: pvesm remove {{ proxmox_local_zfs_id }}
+  when:
+    - proxmox_remove_local_zfs | bool
+    - proxmox_local_zfs_id in pve_storage_ids
+
+- name: Lire la config actuelle du storage 'local'
+  ansible.builtin.set_fact:
+    pve_local_storage: >-
+      {{ pve_storages_raw.stdout | from_json
+         | selectattr('storage', 'equalto', proxmox_local_storage_id)
+         | list | first | default({}) }}
+
+- name: Restreindre le storage 'local' aux types voulus (ISO)
+  ansible.builtin.command: >-
+    pvesm set {{ proxmox_local_storage_id }} -content {{ proxmox_local_content }}
+  when:
+    - pve_local_storage | length > 0
+    - (pve_local_storage.content | default('')).split(',') | map('trim') | sort | join(',')
+      != proxmox_local_content.split(',') | map('trim') | sort | join(',')
+
+# ==================== TOKEN API PROXMOX (OpenTofu) =========================
+# Secret affiché QU'UNE FOIS à la création (à copier dans opentofu/terraform.tfvars).
+# Idempotent : token déjà présent -> rien (secret non récupérable).
+- name: Token API OpenTofu
+  when: proxmox_create_api_token | bool
+  block:
+    - name: Vérifier si le token API existe déjà
+      ansible.builtin.command: >-
+        pveum user token list {{ proxmox_api_token_user }} --output-format json
+      register: pve_token_list
+      changed_when: false
+
+    - name: Créer le token API + afficher le secret
+      when: >-
+        proxmox_api_token_id not in
+        (pve_token_list.stdout | from_json | map(attribute='tokenid') | list)
+      block:
+        - name: Générer le token API
+          ansible.builtin.command: >-
+            pveum user token add {{ proxmox_api_token_user }} {{ proxmox_api_token_id }}
+            --privsep {{ '1' if proxmox_api_token_privsep else '0' }}
+            --output-format json
+          register: pve_token_create
+
+        - name: Afficher le token (À COPIER MAINTENANT dans terraform.tfvars)
+          ansible.builtin.debug:
+            msg:
+              - "=== Token API Proxmox créé ==="
+              - "Le SECRET n'est affiché qu'UNE SEULE FOIS — copie-le maintenant."
+              - "full-tokenid : {{ proxmox_api_token_user }}!{{ proxmox_api_token_id }}"
+              - "value        : {{ (pve_token_create.stdout | from_json).value }}"
+              - "→ opentofu/terraform.tfvars :"
+              - "   pve_api_token = \"{{ proxmox_api_token_user }}!{{ proxmox_api_token_id }}={{ (pve_token_create.stdout | from_json).value }}\""
+
+    - name: Note si le token existe déjà
+      ansible.builtin.debug:
+        msg: >-
+          Le token {{ proxmox_api_token_user }}!{{ proxmox_api_token_id }} existe déjà.
+          Son secret n'est pas récupérable : pour en régénérer un, supprime-le d'abord
+          (pveum user token remove {{ proxmox_api_token_user }} {{ proxmox_api_token_id }})
+          puis relance le playbook.
+      when: >-
+        proxmox_api_token_id in
+        (pve_token_list.stdout | from_json | map(attribute='tokenid') | list)
+
+# ========================= WAKE-ON-LAN =====================================
+# ethtool wol g se perd au reboot -> service systemd oneshot au boot. On cible la
+# (les) NIC PHYSIQUE(S) membre(s) du bridge de management (un bridge / tap* / veth*
+# ne supportent pas le WoL), et seulement celles qui annoncent le magic packet ('g').
+- name: Wake-on-LAN
+  when: proxmox_enable_wol | bool
+  block:
+    - name: Installer ethtool
+      ansible.builtin.apt:
+        name: ethtool
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Déterminer l'interface de management du PVE
+      ansible.builtin.set_fact:
+        proxmox_wol_mgmt_interface: >-
+          {{ proxmox_wol_interface
+             if proxmox_wol_interface != 'auto'
+             else ansible_facts['default_ipv4']['interface'] }}
+
+    - name: Lister les membres du bridge (si c'en est un)
+      ansible.builtin.find:
+        paths: "/sys/class/net/{{ proxmox_wol_mgmt_interface }}/brif"
+        file_type: any
+      register: proxmox_bridge_members
+      failed_when: false
+
+    - name: Construire la liste des interfaces candidates
+      ansible.builtin.set_fact:
+        proxmox_wol_candidates: >-
+          {{ (proxmox_bridge_members.files | map(attribute='path') | map('basename') | list)
+             if (proxmox_bridge_members.matched | default(0)) > 0
+             else [proxmox_wol_mgmt_interface] }}
+
+    - name: Repérer les interfaces physiques (présence de .../device)
+      ansible.builtin.stat:
+        path: "/sys/class/net/{{ item }}/device"
+      loop: "{{ proxmox_wol_candidates }}"
+      register: proxmox_wol_devstat
+
+    - name: Tester le support du magic packet (ethtool) sur les physiques
+      ansible.builtin.shell: >-
+        ethtool {{ item.item }} 2>/dev/null | awk '/Supports Wake-on/ {print $3}'
+      loop: "{{ proxmox_wol_devstat.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat.exists
+      register: proxmox_wol_support
+      changed_when: false
+      failed_when: false
+
+    - name: Retenir les cartes qui supportent le magic packet ('g')
+      ansible.builtin.set_fact:
+        proxmox_wol_nics: >-
+          {{ proxmox_wol_support.results
+             | rejectattr('skipped', 'defined')
+             | selectattr('stdout', 'search', 'g')
+             | map(attribute='item.item') | list }}
+
+    - name: Afficher les cartes retenues
+      ansible.builtin.debug:
+        msg: >-
+          WoL ciblé sur : {{ proxmox_wol_nics }}
+          (management: {{ proxmox_wol_mgmt_interface }})
+
+    - name: Avertir si aucune carte ne supporte le WoL
+      ansible.builtin.debug:
+        msg: >-
+          Aucune carte n'annonce le magic packet. Active le Wake-on-LAN dans le
+          BIOS/UEFI du serveur, puis relance.
+      when: proxmox_wol_nics | length == 0
+
+    - name: Déposer le service systemd d'activation du WoL au boot
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/wol@.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Géré par Ansible : active le Wake-on-LAN (magic packet) sur %i au boot.
+          [Unit]
+          Description=Activer le Wake-on-LAN sur %i
+          After=network-online.target
+          Wants=network-online.target
+          ConditionPathExists=/sys/class/net/%i/device
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/sbin/ethtool -s %i wol g
+
+          [Install]
+          WantedBy=multi-user.target
+      register: pve_wol_unit
+
+    - name: Recharger systemd si l'unité a changé
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: pve_wol_unit is changed
+
+    - name: Activer + démarrer le WoL sur chaque carte physique retenue
+      ansible.builtin.systemd:
+        name: "wol@{{ item }}.service"
+        enabled: true
+        state: started
+      loop: "{{ proxmox_wol_nics }}"

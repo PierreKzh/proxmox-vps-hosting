@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# Met à jour l'enregistrement A du domaine vers l'IP publique IPv4. Une URL du fournisseur
+# sert à détecter l'IP vue depuis l'extérieur ; myipv6= (vide) -> pas
+# d'AAAA (on reste en IPv4). Protocole dyndns2 : réponse « good » ou « nochg ».
+set -euo pipefail
+
+DOMAIN="{{ dyndns_domain }}"
+TOKEN="{{ dyndns_token }}"
+
+ip4=$(curl -4 -fsS --max-time 20 {{ dyndns_checkip_url }})
+resp=$(curl -fsS --max-time 20 -H "Authorization: Token ${TOKEN}" \
+  "{{ dyndns_update_url }}?hostname=${DOMAIN}&myipv4=${ip4}&myipv6=")
+
+echo "$(date -Is) dyndns: ${resp} (ip ${ip4})"
+case "${resp%% *}" in
+  good|nochg) exit 0 ;;
+  *) echo "dyndns: réponse inattendue" >&2; exit 1 ;;
+esac

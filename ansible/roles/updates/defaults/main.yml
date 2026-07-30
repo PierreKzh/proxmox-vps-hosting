@@ -1,0 +1,45 @@
+---
+# Rôle updates : mises à jour APT de l'hôte (Debian). Deux volets :
+#   1) un upgrade ONE-SHOT au run Ansible (rend une machine fraîche à jour tout
+#      de suite, ex. juste après un rebuild) ;
+#   2) unattended-upgrades : les patchs de SÉCURITÉ s'appliquent SEULS chaque nuit
+#      entre deux déploiements (timers systemd apt-daily). C'est ce 2e volet qui
+#      ferme les CVEs sans intervention. Ansible ne fait que l'INSTALLER
+#      (install-only) ; ensuite le daemon tourne de lui-même.
+# Le PiKVM (Arch) a son propre volet (pacman) dans roles/pikvm.
+
+# --- 1) Upgrade one-shot (au run Ansible) ------------------------------------
+# Type de montée de version : "safe" (upgrade) ou "full"/"dist" (dist-upgrade).
+updates_upgrade_type: "safe"
+# Appliquer l'upgrade one-shot maintenant. Le nœud PVE le met à false : ses
+# upgrades sont gouvernés par le rôle proxmox (node.yml), pas ici.
+updates_apply_now: true
+# Nettoyer les paquets devenus inutiles après l'upgrade.
+updates_autoremove: true
+# Redémarrer tout de suite si l'upgrade one-shot le requiert (au run Ansible).
+updates_reboot_if_required: false
+
+# --- 2) Mises à jour de sécurité automatiques (unattended-upgrades) -----------
+# Installe + configure le daemon qui applique SEUL le pocket -security.
+updates_unattended: true
+
+# Horaire d'application (timer apt-daily-upgrade). Forcé la NUIT (le défaut Debian
+# est ~06:00) ; RandomizedDelaySec décale un peu par machine. Le reboot éventuel
+# suit dans la fenêtre ci-dessous.
+updates_unattended_calendar: "*-*-* 02:00"
+updates_unattended_randomized_delay: "45m"
+
+# Rebooter automatiquement si un patch l'exige (kernel), dans la fenêtre ci-dessous.
+# Le nœud PVE (hyperviseur) le met à false : reboot à la main.
+updates_unattended_reboot: true
+# Fenêtre de reboot auto, DÉCALÉE par hôte (déterministe, dérivée du nom d'hôte)
+# pour éviter que toutes les machines rebootent en même temps : 03:00 + N*5 min,
+# soit une plage 03:00–04:55 (après l'application des patchs). Surchargeable en host_vars.
+_updates_reboot_offset: "{{ (inventory_hostname | hash('md5'))[:6] | int(0, 16) % 24 * 5 }}"
+updates_unattended_reboot_time: "{{ '%02d:%02d' | format(3 + (_updates_reboot_offset | int) // 60, (_updates_reboot_offset | int) % 60) }}"
+
+# Destinataire des comptes-rendus. Nécessite un MTA qui relaie (ex. le PVE via le
+# rôle mail_client). Vide = pas de mail (les VMs invitées n'ont pas de relais).
+updates_unattended_mail: ""
+# Paquets JAMAIS mis à jour automatiquement (ex. un noyau qu'on veut figer).
+updates_unattended_blacklist: []

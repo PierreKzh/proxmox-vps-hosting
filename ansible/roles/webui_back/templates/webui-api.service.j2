@@ -1,0 +1,37 @@
+# {{ ansible_managed }}
+# API interne de la WebUI (back). Écoute sur :{{ webui.api_port }} ; seul le front
+# (DMZ) y accède (règle fw front->back + secret partagé).
+[Unit]
+Description=WebUI back API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={{ webui_user }}
+Group={{ webui_user }}
+WorkingDirectory={{ webui_dir }}
+# Fuseau du service (horodatage de l'audit-log en heure locale de l'exploitant).
+Environment=TZ={{ system_timezone }}
+EnvironmentFile={{ webui_dir }}/webui.env
+# Token Proxmox de puissance (déposé par token.yml). Optionnel (« - ») : le service
+# démarre même avant sa création ; les actions de puissance échouent proprement tant
+# qu'il manque (PveError -> HTTP 502).
+EnvironmentFile=-{{ webui_power_token_file }}
+# Token Proxmox de sauvegarde (déposé par tasks/main.yml). Optionnel : sans lui, les
+# actions de sauvegarde échouent proprement (PveError -> HTTP 502), le reste marche.
+EnvironmentFile=-{{ webui_backup_token_file }}
+# Token Proxmox de console (déposé par tasks/main.yml). Optionnel : sans lui, la console
+# échoue proprement (PveError -> HTTP 502), le reste marche.
+EnvironmentFile=-{{ webui_console_token_file }}
+ExecStart={{ webui_dir }}/venv/bin/uvicorn main:app --host 0.0.0.0 --port {{ webui.api_port }}
+Restart=on-failure
+RestartSec=3
+# Durcissement de base
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths={{ webui_dir }}
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,30 @@
+---
+# Configure le relais mail (LXC) : Postfix smarthost -> SMTP externe (Gmail).
+# Connexion via le pare-feu (ProxyJump). Les flux sont composés côté pare-feu
+# depuis host_vars/mail.yml (exposed_flows).
+#   ansible-playbook playbooks/mail.yml
+#
+- name: Configurer le relais mail (LXC)
+  hosts: mail
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+      tags: [always]
+
+    - name: Récupérer les facts
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - postfix_relay

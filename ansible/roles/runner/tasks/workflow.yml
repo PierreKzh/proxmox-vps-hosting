@@ -1,0 +1,44 @@
+---
+# Publie le workflow GHA `.github/workflows/ci.yml` sur la BRANCHE de l'env dans
+# vps-tenants (main→prod, preprod→preprod). GitHub évalue le workflow sur la branche
+# poussée : sans ce fichier sur la branche, un push ne déclenche AUCUN workflow (seul le
+# timer autonome réconcilie). Reprend l'EXISTANT de main (name: deploy-tenants) en ne
+# paramétrant que la branche + le label du runner. Pas de script déposé (joué qu'au build).
+
+- name: Rendre ci.yml (staging local, par-env)
+  ansible.builtin.template:
+    src: ci.yml.j2
+    dest: "{{ runner_workflow_file }}"
+    owner: "{{ runner_user }}"
+    group: "{{ runner_user }}"
+    mode: "0644"
+
+# Clone la branche de l'env (deploy key SSH vps-tenants, via ssh.github.com:443 car le fw
+# bloque le 22 egress), y copie ci.yml, et ne commit/push QUE si git voit un diff. Root
+# peut lire la deploy key (0600 runner_user). Une deploy key PEUT pousser un
+# .github/workflows/ (un PAT sans scope « workflow » NON).
+- name: Publier ci.yml sur la branche de l'env (si absent ou modifié)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export GIT_SSH_COMMAND="ssh -i {{ tenant_deploy_key_file }} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null"
+    URL="ssh://git@ssh.github.com:443/{{ runner_github.owner }}/{{ runner_github.repo }}.git"
+    BRANCH="{{ tenants_branch | default('main') }}"
+    TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+    # Cloner la branche ; si absente (env neuf), la créer depuis la branche par défaut.
+    git clone -q --depth 1 --branch "$BRANCH" "$URL" "$TMP" 2>/dev/null \
+      || { git clone -q --depth 1 "$URL" "$TMP"; git -C "$TMP" checkout -q -b "$BRANCH"; }
+    mkdir -p "$TMP/.github/workflows"
+    cp {{ runner_workflow_file }} "$TMP/.github/workflows/ci.yml"
+    cd "$TMP"
+    git config user.name  tenants-runner
+    git config user.email runner@users.noreply.github.com
+    git add .github/workflows/ci.yml
+    # Rien à faire si identique -> pas de commit, pas de push (idempotent, zéro churn).
+    git diff --cached --quiet && { echo UNCHANGED; exit 0; }
+    git commit -q -m "ci: workflow deploy-tenants ($BRANCH) [skip ci]"
+    git push -q origin "HEAD:$BRANCH"
+    echo PUSHED
+  args:
+    executable: /bin/bash
+  register: _wf_push
+  changed_when: "'PUSHED' in _wf_push.stdout"

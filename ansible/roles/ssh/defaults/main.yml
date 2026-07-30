@@ -1,0 +1,11 @@
+---
+# Valeurs par défaut du rôle ssh (durcissement). Surchargées par groupe au besoin.
+
+# Connexion root : DÉSACTIVÉE par défaut (majorité des hôtes ont un user admin
+# dédié : debian). ⚠️ Les hôtes dont l'utilisateur Ansible EST root (pve, ddns,
+# mail = LXC root) DOIVENT surcharger en "prohibit-password" (root par clé), sinon
+# lockout au prochain run.
+ssh_permit_root_login: "no"
+
+# Auth SSH par CLÉ uniquement (le mot de passe console reste pour le secours).
+ssh_password_authentication: "no"

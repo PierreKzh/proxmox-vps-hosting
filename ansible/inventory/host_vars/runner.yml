@@ -1,0 +1,35 @@
+---
+# VM runner GitHub Actions. Durcissement SSH (clé only).
+
+# Sudo par mot de passe (user 'debian', défini par cloud-init via runner_password).
+ansible_become_password: "{{ runner_password | default(omit) }}"
+
+# Flux pare-feu DÉCLARÉS ici (modèle PULL) : le rôle firewall les compose dans
+# « table inet site ».
+#   - INPUT 22  : le runner ouvre une session SSH vers le fw pour appeler les
+#     brokers (tenant-vlan / tenant-netrules) en sudo scopé ;
+#   - FORWARD 8006 : le runner joint l'API Proxmox (PVE côté home) pour
+#     provisionner les VM tenant.
+exposed_flows:
+  - chain: input
+    iif: infra
+    saddr: "{{ machines.runner.host }}"
+    proto: tcp
+    dport: 22
+    comment: "runner -> fw (brokers via SSH)"
+  - chain: forward
+    iif: infra
+    saddr: "{{ machines.runner.host }}"
+    oif: home
+    daddr: "{{ machines.pve.host }}"
+    proto: tcp
+    dport: 8006
+    comment: "runner -> API Proxmox"
+  - chain: forward
+    iif: infra
+    saddr: "{{ machines.runner.host }}"
+    oif: dmz
+    daddr: "{{ machines.revproxy.host }}"
+    proto: tcp
+    dport: 22
+    comment: "runner -> broker revproxy (DMZ)"

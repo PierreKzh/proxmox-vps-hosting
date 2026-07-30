@@ -1,0 +1,55 @@
+---
+# Clavier de la console (noVNC / VT). L'image cloud Debian n'embarque aucun keymap
+# console -> la console tombe en QWERTY (US). On le configure via console-setup.
+# Sans objet dans un conteneur (pas de VT) ; le PVE garde son clavier d'install.
+# En SSH, c'est le clavier du CLIENT qui s'applique, pas celui-ci.
+- name: Détecter un conteneur (pas de VT -> pas de keymap console)
+  ansible.builtin.command: systemd-detect-virt --container --quiet
+  register: base_is_container
+  changed_when: false
+  failed_when: false
+
+- name: Préseed de la disposition clavier (avant l'installation)
+  ansible.builtin.debconf:
+    name: keyboard-configuration
+    question: keyboard-configuration/xkb-keymap
+    vtype: select
+    value: "{{ console_keymap }}"
+  when:
+    - base_is_container.rc != 0
+    - inventory_hostname != 'pve'
+
+# L'index apt a déjà été rafraîchi (vrai fetch) en tête du rôle base (apt-update.yml),
+# donc pas de update_cache ici. retries = résilience aux blips réseau/miroir pendant le
+# téléchargement des .deb après un rebuild.
+- name: Installer console-setup / keyboard-configuration
+  ansible.builtin.apt:
+    name:
+      - console-setup
+      - keyboard-configuration
+    state: present
+  register: base_kbd_apt
+  until: base_kbd_apt is succeeded
+  retries: 5
+  delay: 10
+  when:
+    - base_is_container.rc != 0
+    - inventory_hostname != 'pve'
+
+- name: Définir la disposition clavier de la console
+  ansible.builtin.copy:
+    dest: /etc/default/keyboard
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle base)
+      XKBMODEL="pc105"
+      XKBLAYOUT="{{ console_keymap }}"
+      XKBVARIANT=""
+      XKBOPTIONS=""
+      BACKSPACE="guess"
+  when:
+    - base_is_container.rc != 0
+    - inventory_hostname != 'pve'
+  notify: Appliquer le clavier console

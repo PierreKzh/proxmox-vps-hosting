@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Réconciliation tenant périodique (anti-dérive)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec={{ tenant_reconcile_interval }}
+# Pas de rafale si plusieurs déclenchements manqués (machine éteinte) :
+Persistent=false
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

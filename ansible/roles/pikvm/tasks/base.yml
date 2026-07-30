@@ -1,0 +1,31 @@
+---
+# ≈ rôle base, version Arch. Fuseau horaire (méthode native : lien /etc/localtime,
+# fonctionne partout) + clavier de la console.
+
+- name: Fuseau horaire — lien /etc/localtime
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ pikvm_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+
+- name: Fuseau horaire — /etc/timezone
+  ansible.builtin.copy:
+    content: "{{ pikvm_timezone }}\n"
+    dest: /etc/timezone
+    owner: root
+    group: root
+    mode: "0644"
+
+# Arch règle le clavier de la console via /etc/vconsole.conf (KEYMAP), et non par
+# console-setup/debconf (Debian). Utile pour la console série/HDMI locale ; en SSH,
+# c'est le clavier du client qui s'applique.
+- name: Clavier de la console — /etc/vconsole.conf
+  ansible.builtin.copy:
+    dest: /etc/vconsole.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle pikvm)
+      KEYMAP={{ pikvm_console_keymap }}

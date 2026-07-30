@@ -1,0 +1,84 @@
+---
+# Front web (DMZ), Node.js/Express. Sert l'UI + appelle l'API back. Aucun secret durable
+# ni donnée ; juste le secret partagé pour parler au back. Pas de SOPS, git, clé age.
+
+- name: Paquets (Node.js, npm, acl)
+  ansible.builtin.apt:
+    name: [nodejs, npm, acl]   # acl : requis pour become_user (npm install en tant que webui)
+    state: present
+    update_cache: true
+
+- name: Utilisateur de service webui
+  ansible.builtin.user:
+    name: "{{ webui_user }}"
+    system: true
+    home: "{{ webui_dir }}"
+    shell: /usr/sbin/nologin
+    create_home: true
+
+- name: Répertoire de travail
+  ansible.builtin.file:
+    path: "{{ webui_dir }}"
+    state: directory
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0750"
+
+- name: Répertoire des assets front (noVNC vendorisé)
+  ansible.builtin.file:
+    path: "{{ webui_dir }}/assets"
+    state: directory
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0750"
+
+- name: Déposer le code front (app.js + package.json + noVNC vendorisé)
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ webui_dir }}/{{ item }}"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0644"
+  loop: [app.js, package.json, assets/novnc.mjs]
+  notify: Redémarrer webui-front
+
+- name: Installer les dépendances npm (express, express-session, ws)
+  # Pas de `creates` : on relance à chaque déploiement pour capter un ajout de dépendance
+  # (ex. ws). npm est idempotent ; on ne rapporte « changed » que s'il installe réellement.
+  ansible.builtin.command:
+    cmd: npm install --omit=dev --no-audit --no-fund
+    chdir: "{{ webui_dir }}"
+  become_user: "{{ webui_user }}"
+  register: _npm
+  changed_when: "'added' in _npm.stdout or 'removed' in _npm.stdout or 'changed' in _npm.stdout"
+  notify: Redémarrer webui-front
+
+- name: Fichier d'environnement (secret partagé + URL back + secret de session)
+  ansible.builtin.copy:
+    content: |
+      WEBUI_API_SECRET={{ webui_api_secret }}
+      WEBUI_BACK_URL=http://{{ machines.webui_back.host }}:{{ webui.api_port }}
+      WEBUI_SESSION_SECRET={{ webui_session_secret }}
+      WEBUI_FRONT_PORT={{ webui_front_port }}
+      WEBUI_GOOGLE_CLIENT_ID={{ webui.google_client_id }}
+      WEBUI_PUBLIC_URL=https://{{ webui.public_host }}
+    dest: "{{ webui_dir }}/webui.env"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0640"
+  no_log: true
+  notify: Redémarrer webui-front
+
+- name: Déposer le service systemd du front
+  ansible.builtin.template:
+    src: webui-front.service.j2
+    dest: /etc/systemd/system/webui-front.service
+    mode: "0644"
+  notify: Redémarrer webui-front
+
+- name: Activer et démarrer webui-front
+  ansible.builtin.systemd_service:
+    name: webui-front
+    enabled: true
+    state: started
+    daemon_reload: true

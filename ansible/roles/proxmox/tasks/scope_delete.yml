@@ -1,0 +1,62 @@
+---
+# Teardown du scope PVE de l'ENV COURANT (inverse de scope.yml). Pour le scope name==env :
+#   1. supprime les users provision + webui (pveum user delete -> user + tokens + ACL en cascade)
+#   2. détruit les TEMPLATES du scope (vmid = base + offset : 9000/9001 prod, 9100/9101 preprod)
+#   3. supprime le pool si vide (best-effort)
+#
+# ⚠️ Les VM TENANT ne sont JAMAIS détruites ici. Elles appartiennent au tofu du RUNNER
+# (state dans vps-tenants), pas au tofu plateforme : les purger via `qm destroy` court-
+# circuiterait ce state et détruirait des workloads réels (ex. lors d'un rebuild prod).
+# Pour supprimer une VM tenant : vider son entrée de tenants.yml -> le runner reconcilie
+# (tofu destroy). Donc un teardown de scope laisse les VM tenant vivantes (et le pool avec).
+#
+# GARDE aussi : les rôles PVE partagés (TenantProvision/Clone/Webui*), les datastores et
+# pools ZFS (node/fixe). Idempotent : l'absence d'un objet n'est PAS une erreur. Sur pve (root@pam).
+
+- name: Scope de l'env courant (filtré name == env)
+  ansible.builtin.set_fact:
+    _s: "{{ tenant_scopes | selectattr('name', 'equalto', env | default('prod')) | list | first | default({}) }}"
+
+- name: Teardown du scope (rien si l'env n'a pas de scope déclaré)
+  when: _s | length > 0
+  block:
+    # --- 1. Users (provision + webui) : delete -> retire user + tokens + ACL en cascade ----
+    - name: "[{{ _s.name }}] Users du scope (provision + webui)"
+      ansible.builtin.set_fact:
+        _users: "{{ [_s.prefix ~ 'tenants@pve'] +
+                    (webui_token_types | map(attribute='user_base') | map('regex_replace', '^', _s.prefix) | list) }}"
+
+    - name: "[{{ _s.name }}] PVE — supprimer users + tokens + ACL (cascade)"
+      ansible.builtin.command: "pveum user delete {{ item }}"
+      loop: "{{ _users }}"
+      register: _du
+      changed_when: _du.rc == 0
+      failed_when: _du.rc != 0 and 'no such user' not in (_du.stderr | lower)
+
+    # --- 2. TEMPLATES du scope UNIQUEMENT (golden images, recréées au build). PAS les VM
+    #     tenant (cf. en-tête) -> on cible les vmid du catalogue + offset, rien d'autre. ---
+    - name: "[{{ _s.name }}] PVE — détruire les templates du scope (base + offset)"
+      ansible.builtin.command: "qm destroy {{ item.vmid + (vmid_offset | default(0) | int) }} --purge 1 --destroy-unreferenced-disks 1 --skiplock 1"
+      loop: "{{ tenant_templates }}"
+      loop_control:
+        label: "{{ item.name }} (vmid {{ item.vmid + (vmid_offset | default(0) | int) }})"
+      register: _dt
+      changed_when: _dt.rc == 0
+      failed_when: _dt.rc != 0 and 'does not exist' not in (_dt.stderr | lower)
+
+    # --- 3. Pool : suppression BEST-EFFORT. S'il reste des VM tenant (laissées à dessein),
+    #     PVE refuse (pool non vide) -> on TOLÈRE et on laisse le pool en place (inoffensif,
+    #     re-créé idempotent au build). failed_when:false = jamais bloquant sur le pool. ---
+    - name: "[{{ _s.name }}] PVE — supprimer le pool « {{ _s.pool }} » (si vide)"
+      ansible.builtin.command: "pveum pool delete {{ _s.pool }}"
+      register: _dp
+      changed_when: _dp.rc == 0
+      failed_when: false
+
+    - name: "[{{ _s.name }}] Scope PVE retiré"
+      ansible.builtin.debug:
+        msg: >-
+          Scope {{ _s.name }} : users {{ _users }} supprimés, templates détruits
+          ({{ tenant_templates | map(attribute='name') | list }}),
+          pool {{ _s.pool }} {{ '(supprimé)' if _dp.rc == 0 else '(conservé — VM tenant encore présentes)' }}.
+          VM tenant JAMAIS touchées (domaine du tofu runner). Rôles PVE partagés + node conservés.

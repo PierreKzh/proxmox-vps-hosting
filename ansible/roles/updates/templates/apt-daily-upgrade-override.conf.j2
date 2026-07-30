@@ -1,0 +1,7 @@
+# Géré par Ansible (rôle updates). Décale l'application des MAJ la nuit
+# (le défaut Debian est ~06:00). OnCalendar= vide d'abord la valeur héritée.
+[Timer]
+OnCalendar=
+OnCalendar={{ updates_unattended_calendar }}
+RandomizedDelaySec={{ updates_unattended_randomized_delay }}
+Persistent=true

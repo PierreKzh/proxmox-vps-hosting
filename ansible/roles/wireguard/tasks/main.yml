@@ -1,0 +1,122 @@
+---
+# Installe et configure WireGuard en mode serveur VPN. Rôle PARTAGÉ et OS-AWARE :
+# utilisé par le PiKVM (Arch — VPN de secours, host_vars pikvm) ET par la VM
+# vpn_infra (Debian — accès à l'infra, host_vars vpn_infra). Le comportement est
+# piloté par les variables ; seule l'INSTALLATION diffère selon l'OS.
+
+- name: Installer WireGuard (Debian — apt)
+  ansible.builtin.apt:
+    name:
+      - wireguard
+      - wireguard-tools
+      - nftables          # requis par les règles PostUp/PostDown (NAT)
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: wireguard_apt
+  until: wireguard_apt is succeeded
+  retries: 5
+  delay: 10               # résilience aux blips réseau/miroir juste après un rebuild
+  when: ansible_os_family == 'Debian'
+
+- name: Installer WireGuard (Arch/PiKVM — pacman)
+  community.general.pacman:
+    name:
+      - wireguard-tools    # fournit wg + wg-quick@ (le module noyau est mainline)
+      - nftables           # requis par les règles PostUp/PostDown (NAT)
+    state: present
+  register: wireguard_pacman
+  until: wireguard_pacman is succeeded
+  retries: 5
+  delay: 10
+  when: ansible_os_family == 'Archlinux'
+
+- name: Détecter l'interface WAN si "auto"
+  ansible.builtin.set_fact:
+    wireguard_nat_interface_resolved: >-
+      {{ ansible_facts['default_ipv4']['interface']
+         if wireguard_nat_interface == 'auto'
+         else wireguard_nat_interface }}
+
+# --- Clés du serveur ---------------------------------------------------------
+# Clé STABLE : si une clé privée est fournie (variables/env/secrets.<env>.sops.yml), on la déploie pour
+# que la clé PUBLIQUE reste identique entre recréations de la machine (le client
+# n'a pas à reconfigurer son tunnel). Sinon, on en génère une au 1er run.
+- name: Déployer la clé privée WireGuard fournie (clé stable)
+  ansible.builtin.copy:
+    content: "{{ wireguard_server_private_key }}\n"
+    dest: "/etc/wireguard/{{ wireguard_interface }}.key"
+    owner: root
+    group: root
+    mode: "0600"
+  when: wireguard_server_private_key | default('') | length > 0
+  no_log: true   # ne jamais exposer la clé privée dans la sortie/les logs Ansible
+
+- name: Générer la clé privée du serveur (si absente et non fournie)
+  ansible.builtin.shell: |
+    set -o pipefail
+    umask 077
+    wg genkey > /etc/wireguard/{{ wireguard_interface }}.key
+  args:
+    executable: /bin/bash
+    creates: "/etc/wireguard/{{ wireguard_interface }}.key"
+
+- name: Dériver la clé publique depuis la clé privée
+  ansible.builtin.shell: |
+    set -o pipefail
+    wg pubkey < /etc/wireguard/{{ wireguard_interface }}.key > /etc/wireguard/{{ wireguard_interface }}.pub
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Lire la clé privée du serveur
+  ansible.builtin.slurp:
+    src: "/etc/wireguard/{{ wireguard_interface }}.key"
+  register: wg_private_key_raw
+  no_log: true   # le contenu slurpé = la clé privée (base64)
+
+- name: Lire la clé publique du serveur
+  ansible.builtin.slurp:
+    src: "/etc/wireguard/{{ wireguard_interface }}.pub"
+  register: wg_public_key_raw
+
+- name: Enregistrer les clés serveur en variables
+  ansible.builtin.set_fact:
+    wireguard_private_key: "{{ wg_private_key_raw.content | b64decode | trim }}"
+    wireguard_public_key: "{{ wg_public_key_raw.content | b64decode | trim }}"
+  no_log: true   # contient la clé privée
+
+# --- Forwarding + configuration serveur --------------------------------------
+- name: Activer le forwarding IPv4 (persistant)
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_set: true
+    state: present
+    reload: true
+  when: wireguard_enable_nat | bool
+
+- name: Déployer la configuration WireGuard (serveur)
+  ansible.builtin.template:
+    src: wg.conf.j2
+    dest: "/etc/wireguard/{{ wireguard_interface }}.conf"
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Redémarrer wireguard
+
+- name: Activer et démarrer WireGuard au boot
+  ansible.builtin.service:
+    name: "wg-quick@{{ wireguard_interface }}"
+    state: started
+    enabled: true
+
+# --- Confs clients affichées à l'écran (à copier-coller à la main) ------------
+# Aucun fichier n'est créé : on affiche une conf pré-remplie par client, où il
+# ne reste qu'à coller la clé privée générée côté client.
+- name: Afficher la conf de chaque client (à copier dans WireGuard)
+  ansible.builtin.debug:
+    msg: "{{ lookup('template', 'client.conf.j2').split('\n') }}"
+  loop: "{{ wireguard_peers }}"
+  loop_control:
+    label: "{{ item.name }}"

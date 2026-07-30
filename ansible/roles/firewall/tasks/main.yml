@@ -1,0 +1,193 @@
+---
+# Rôle firewall — MODÈLE PULL. Le fw COMPOSE « table inet site » depuis les
+# exposed_flows / exposed_nat / exposed_fw_routes de chaque hôte (hostvars), pose
+# la STRUCTURE de « table inet tenants », et installe les brokers que le runner
+# invoque. Aucun delegate_to, aucun flush ruleset.
+
+# --- NOMMAGE DES INTERFACES (net.ifnames=0) ---------------------------------
+# Le fw a 4 pattes. cloud-init ne nomme en eth* que celles qu'il configure
+# (net0/net1) ; net2/net3 garderaient le naming prévisible (ens*). On force le
+# noyau à nommer TOUTES les pattes eth0..eth3 (cohérent avec tout le reste).
+# Drop-in GRUB -> nécessite UN reboot pour prendre effet (idempotent : pas de
+# reboot si déjà en place). Fait AVANT toute config réseau (site-interfaces, nft).
+- name: Forcer le nommage classique des interfaces (net.ifnames=0)
+  ansible.builtin.copy:
+    dest: /etc/default/grub.d/99-net-ifnames.cfg
+    content: |
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX net.ifnames=0 biosdevname=0"
+    owner: root
+    group: root
+    mode: "0644"
+  register: grub_ifnames
+
+- name: Régénérer la conf GRUB si le drop-in a changé
+  ansible.builtin.command: update-grub
+  when: grub_ifnames.changed
+
+- name: Redémarrer le pare-feu pour appliquer le nommage eth* (une seule fois)
+  ansible.builtin.reboot:
+    reboot_timeout: 300
+  when: grub_ifnames.changed
+
+# --- INSTALL ----------------------------------------------------------------
+- name: Installer nftables
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Activer le forwarding IPv4 (persistant)
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_forward
+    value: "1"
+    sysctl_set: true
+    state: present
+    reload: true
+    sysctl_file: /etc/sysctl.d/99-firewall-forward.conf
+
+- name: Créer le dossier des fragments nftables
+  ansible.builtin.file:
+    path: /etc/nftables.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# --- RÈGLES RÉSEAU : tables nft (auto-portantes -> validables seule) + routes --
+- name: Composer la table site (10-site.nft)
+  ansible.builtin.template:
+    src: site.nft.j2
+    dest: /etc/nftables.d/10-site.nft
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "nft -c -f %s"
+  notify: Recharger nftables
+
+- name: Poser la structure de la table tenants (20-tenants.nft)
+  ansible.builtin.template:
+    src: tenants.nft.j2
+    dest: /etc/nftables.d/20-tenants.nft
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "nft -c -f %s"
+  notify: Recharger nftables
+
+- name: Déployer le point d'entrée nftables (loader, sans flush ruleset)
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: "nft -c -f %s"
+  notify: Recharger nftables
+
+- name: Créer le dossier de drop-in pour nftables.service
+  ansible.builtin.file:
+    path: /etc/systemd/system/nftables.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Filet de sécurité : au boot, le réseau (re)met parfois ip_forward à 0 APRÈS
+# systemd-sysctl. Ce drop-in force la réapplication juste avant nftables.
+- name: Forcer ip_forward au (re)démarrage de nftables
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nftables.service.d/10-ip-forward.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle firewall).
+      [Service]
+      ExecStartPre=/sbin/sysctl -w net.ipv4.ip_forward=1
+  notify: Recharger systemd
+
+- name: Activer et démarrer nftables au boot
+  ansible.builtin.systemd:
+    name: nftables
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# Interfaces de zone (passerelle DMZ + trunk tenants up). Hors cloud-init.
+- name: Déployer le script des interfaces de zone (tolérant + auto-diagnostic)
+  ansible.builtin.template:
+    src: site-interfaces-up.sh.j2
+    dest: /usr/local/sbin/site-interfaces-up
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Recharger les interfaces de zone
+
+- name: Déployer l'unité des interfaces de zone (site-interfaces)
+  ansible.builtin.template:
+    src: site-interfaces.service.j2
+    dest: /etc/systemd/system/site-interfaces.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Recharger les interfaces de zone
+
+- name: Activer les interfaces de zone
+  ansible.builtin.systemd:
+    name: site-interfaces.service
+    state: started
+    enabled: true
+    daemon_reload: true
+
+# Routes retour (ip route) composées depuis les exposed_fw_routes des hôtes.
+- name: Déployer l'unité des routes retour (site-routes)
+  ansible.builtin.template:
+    src: site-routes.service.j2
+    dest: /etc/systemd/system/site-routes.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Recharger les routes site
+
+- name: Activer les routes retour
+  ansible.builtin.systemd:
+    name: site-routes.service
+    enabled: true
+    daemon_reload: true
+
+# --- BROKERS : capacités BORNÉES invoquées par le runner via sudo -----------
+- name: Installer les brokers tenant (VLAN + règles réseau) + dispatcher
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ firewall_broker_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - tenant-vlan
+    - tenant-netrules
+    - tenant-broker
+
+# Le fw pose LUI-MÊME (modèle PULL) la clé publique du runner dans son
+# authorized_keys, verrouillée sur le dispatcher : le runner ne peut lancer QUE
+# tenant-broker (qui route vers le bon broker).
+- name: Autoriser la clé broker du runner (forced-command -> dispatcher)
+  ansible.posix.authorized_key:
+    user: "{{ firewall_broker_user }}"
+    key: "{{ firewall_runner_broker_pubkey }}"
+    key_options: 'command="{{ firewall_broker_dir }}/tenant-broker",no-port-forwarding,no-x11-forwarding,no-agent-forwarding,no-pty'
+    state: present
+  when: firewall_runner_broker_pubkey | length > 0
+
+- name: Autoriser le runner à invoquer les brokers (sudo NOPASSWD scopé)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/runner-brokers
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
+    content: |
+      # Géré par Ansible (rôle firewall) : le runner ne peut invoquer QUE ces
+      # deux wrappers scopés (aucune autre commande root sur le fw).
+      {{ firewall_broker_user }} ALL=(root) NOPASSWD: {{ firewall_broker_dir }}/tenant-vlan, {{ firewall_broker_dir }}/tenant-netrules

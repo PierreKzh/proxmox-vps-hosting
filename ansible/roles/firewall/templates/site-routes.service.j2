@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+# Routes retour de la plateforme, COMPOSÉES par le fw depuis les `exposed_fw_routes`
+# déclarés par chaque hôte (modèle PULL — le fw tire, personne ne pousse).
+# Ex. retour vers le subnet WireGuard via la VM vpn (trafic VPN->home non masqué).
+[Unit]
+Description=Routes retour plateforme (posées par le fw depuis l'inventaire)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+{% for h in firewall_flow_hosts %}
+{%- for r in hostvars[h].exposed_fw_routes | default([]) %}
+ExecStart=/sbin/ip route replace {{ r.subnet }} via {{ r.via }}
+{%- endfor %}
+{%- endfor %}
+
+[Install]
+WantedBy=multi-user.target

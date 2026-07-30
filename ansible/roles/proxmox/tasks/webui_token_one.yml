@@ -1,0 +1,88 @@
+---
+# Un token webui borné pour une paire `pair` = [env `scope`, type `tok`]. Idempotent ;
+# le secret est affiché UNE FOIS pour copie dans variables/{{ scope.secrets_file }}.
+# ACL : /pool/<scope.pool> toujours ; + /storage/<s> pour chaque tok.storages ; +
+# /sdn/.../<bridge> si tok.sdn (réattache la NIC à la restauration — cas backup).
+# scope/tok/wt_user sont MATÉRIALISÉS (set_fact) car les boucles internes (storages,
+# bridges) réassignent `item` : des vars paresseuses dérivées de `item` casseraient.
+
+- name: "[{{ pair.0.name }}/{{ pair.1.token_id }}] contexte (env × type)"
+  ansible.builtin.set_fact:
+    scope: "{{ pair.0 }}"
+    tok: "{{ pair.1 }}"
+    wt_user: "{{ pair.0.prefix }}{{ pair.1.user_base }}"
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] rôles / users existants"
+  ansible.builtin.command: "pvesh get {{ item }} --output-format json"
+  loop:
+    - /access/roles
+    - /access/users
+  register: _wt_acc
+  changed_when: false
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] état d'accès"
+  ansible.builtin.set_fact:
+    _wt_role_ids: "{{ _wt_acc.results[0].stdout | from_json | map(attribute='roleid') | list }}"
+    _wt_user_ids: "{{ _wt_acc.results[1].stdout | from_json | map(attribute='userid') | list }}"
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] rôle {{ tok.role }}"
+  ansible.builtin.command: "pveum role add {{ tok.role }} -privs '{{ tok.privs }}'"
+  when: tok.role not in _wt_role_ids
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] garantir les privilèges {{ tok.role }}"
+  ansible.builtin.command: "pveum role modify {{ tok.role }} -privs '{{ tok.privs }}'"
+  changed_when: false
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] user {{ wt_user }}"
+  ansible.builtin.command: "pveum user add {{ wt_user }} --comment '[{{ scope.name }}] WebUI back — {{ tok.comment }}'"
+  when: wt_user not in _wt_user_ids
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] ACL du user (pool)"
+  ansible.builtin.command: "pveum aclmod /pool/{{ scope.pool }} -user {{ wt_user }} -role {{ tok.role }}"
+  changed_when: false
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] ACL du user (storages)"
+  ansible.builtin.command: "pveum aclmod /storage/{{ item }} -user {{ wt_user }} -role {{ tok.role }}"
+  loop: "{{ tok.storages }}"
+  changed_when: false
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] ACL SDN du user (bridges tenant)"
+  ansible.builtin.command: "pveum aclmod /sdn/zones/localnetwork/{{ item }} -user {{ wt_user }} -role {{ tok.role }}"
+  loop: "{{ tenant_token_bridges if tok.sdn else [] }}"
+  changed_when: false
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] le token existe-t-il déjà ?"
+  ansible.builtin.command: "pveum user token list {{ wt_user }} --output-format json"
+  register: _wt_tokens
+  changed_when: false
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] créer le token + afficher (À COPIER dans SOPS)"
+  when: tok.token_id not in (_wt_tokens.stdout | from_json | map(attribute='tokenid') | list)
+  block:
+    - name: "[{{ scope.name }}/{{ tok.token_id }}] générer {{ wt_user }}!{{ tok.token_id }} (privsep=0)"
+      ansible.builtin.command: >-
+        pveum user token add {{ wt_user }} {{ tok.token_id }} --privsep 0 --output-format json
+      register: _wt_create
+
+    - name: "[{{ scope.name }}/{{ tok.token_id }}] écrire le token webui dans SOPS (auto)"
+      ansible.builtin.command:
+        argv:
+          - sops
+          - set
+          - "variables/{{ scope.secrets_file }}"
+          - '["{{ tok.secret_key }}"]'
+          - '"{{ wt_user }}!{{ tok.token_id }}={{ (_wt_create.stdout | from_json).value }}"'
+        chdir: "{{ playbook_dir }}/../.."
+      delegate_to: localhost
+      no_log: true
+
+    - name: "[{{ scope.name }}/{{ tok.token_id }}] noter la clé SOPS (re)écrite"
+      ansible.builtin.set_fact:
+        _sops_written: "{{ _sops_written | default([]) + [tok.secret_key] }}"
+
+- name: "[{{ scope.name }}/{{ tok.token_id }}] note si le token existe déjà"
+  ansible.builtin.debug:
+    msg: >-
+      Token {{ wt_user }}!{{ tok.token_id }} déjà présent (secret non récupérable).
+      Régénérer : pveum user token remove {{ wt_user }} {{ tok.token_id }} puis relancer.
+  when: tok.token_id in (_wt_tokens.stdout | from_json | map(attribute='tokenid') | list)

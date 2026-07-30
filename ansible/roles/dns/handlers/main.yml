@@ -1,0 +1,3 @@
+---
+# Aucun handler : le rôle écrit un /etc/resolv.conf statique (pas de service à
+# redémarrer). systemd-resolved, s'il tourne, est simplement contourné.

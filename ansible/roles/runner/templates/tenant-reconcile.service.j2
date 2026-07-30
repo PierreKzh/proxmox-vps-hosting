@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Réconciliation tenant (filet de sécurité, indépendant du push GitHub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ runner_user }}
+WorkingDirectory={{ tenant_tofu_dir }}
+ExecStart=/usr/local/bin/tenant-reconcile-timer
+# Une réconciliation ne doit pas s'éterniser (le timer reviendra).
+TimeoutStartSec=600

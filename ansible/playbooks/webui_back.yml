@@ -1,0 +1,29 @@
+---
+# WebUI back (infra) : API FastAPI — données + clé SOPS + git + allocations.
+# Connexion via le pare-feu (ProxyJump).
+#   ansible-playbook playbooks/webui_back.yml
+#
+- name: Configurer le WebUI back (infra)
+  hosts: webui_back
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+      tags: [always]
+
+    - name: Récupérer les facts
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - webui_back

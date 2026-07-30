@@ -1,0 +1,138 @@
+---
+# ===========================================================================
+# Variables du rôle proxmox (valeurs par défaut, surchargeables dans group_vars)
+# ===========================================================================
+
+# --- Dépôts / mises à jour --------------------------------------------------
+# Désactive les dépôts "enterprise" (payants, sans abonnement) et active le
+# dépôt "no-subscription" pour pouvoir mettre à jour sans souscription.
+proxmox_disable_enterprise_repo: true
+proxmox_enable_no_subscription_repo: true
+proxmox_do_dist_upgrade: true            # apt dist-upgrade après reconfig des repos
+
+# --- Pools ZFS --------------------------------------------------------------
+# ⚠️ DESTRUCTIF : ces disques seront EFFACÉS lors de la création des pools.
+# Vérifie avec `lsblk` qu'aucun n'héberge le système Proxmox.
+#
+# pool-vm : miroir (RAID1 ZFS) — stockage "chaud" des VM.
+# pool-backup : 1 disque dédié aux archives vzdump.
+proxmox_pool_vm_name: "pool-vm"
+proxmox_pool_vm_disks:
+  - /dev/sda
+  - /dev/sdb
+proxmox_pool_backup_name: "pool-backup"
+proxmox_pool_backup_disks:
+  - /dev/sdc
+
+# Garde-fou : refuse de créer un pool sur un disque qui porte une partition
+# montée (système, /boot, etc.). Mettre à false en connaissance de cause.
+proxmox_zfs_guard_system_disk: true
+
+# --- Datastores Proxmox (storage.cfg via pvesm) -----------------------------
+# Datastore VM (images de disques + conteneurs) adossé au miroir ZFS.
+proxmox_storage_vm_id: "vm-storage"
+# Datastore de backup (type 'dir') adossé au pool 1 disque.
+proxmox_storage_backup_id: "backup-storage"
+proxmox_storage_backup_path: "/pool-backup/dump"
+
+# --- Storages du disque système (créés par l'installeur) --------------------
+# On ne met PAS de VM sur le disque système : on retire le storage ZFS local
+# (rpool/data) et on restreint le storage 'local' aux seules ISO.
+proxmox_remove_local_zfs: true
+proxmox_local_zfs_id: "local-zfs"     # storage zfspool par défaut (rpool/data)
+proxmox_local_storage_id: "local"     # storage 'dir' par défaut (/var/lib/vz)
+proxmox_local_content: "iso"          # types conservés sur 'local' (ex: "iso,snippets,import,vztmpl")
+
+# --- Scope de provisioning tenant (pool/rôle/user/ACL + TOKENS, ENV COURANT) ---
+# Le rôle filtre tenant_scopes (variables/vars.yml) sur name == env et déclare, pour
+# l'ENV COURANT uniquement : pool + user + ACL + token de provision (runner) + tokens
+# webui. Chaque env crée SON scope via le rôle proxmox (create) : prod via proxmox.yml,
+# preprod via le play pve de preprod.yml. Teardown : proxmox_delete.yml (proxmox_action=delete).
+# Les rôles PVE (privilèges) sont communs -> définis ici. Les USERS sont dérivés par env
+# (préfixe scope.prefix). Idempotent, additif (ne touche pas au scope d'un autre env).
+proxmox_tenant_scope: true
+# Rôle de PUISSANCE (capacité BORNÉE : allumer/éteindre/redémarrer une VM tenant, EFFET
+# IMMÉDIAT ; JAMAIS créer/détruire/reconfigurer, ≠ token runner). VM.Config.Options : pose
+# « onboot » -> l'état survit à un reboot hôte. Pas de disque/cpu/mémoire/réseau.
+webui_power_role: "WebuiPower"
+webui_power_privs: "VM.PowerMgmt VM.Audit VM.Config.Options"
+webui_power_token_id: "power"   # secret du token -> SOPS (webui_power_token)
+# Rôle de SAUVEGARDE (sauvegarder + restaurer EN PLACE, lister/purger les dumps — JAMAIS
+# créer/détruire ni toucher l'hyperviseur). ACL : pool + storage backup + storage VM +
+# bridges tenant (SDN.Use pour réattacher la NIC à la restauration). Cf. webui_token_types.
+webui_backup_role: "WebuiBackup"
+webui_backup_privs: "VM.Backup VM.Audit Datastore.Allocate Datastore.AllocateSpace Datastore.Audit SDN.Use"
+webui_backup_token_id: "backup"   # secret du token -> SOPS (webui_backup_token)
+# Rôle de CONSOLE (ouvrir la console noVNC d'une VM tenant — dépannage — JAMAIS créer/
+# détruire/reconfigurer). ACL sur le SEUL pool. Relais WS back-only (jamais côté front).
+webui_console_role: "WebuiConsole"
+webui_console_privs: "VM.Console VM.Audit"
+webui_console_token_id: "console"   # secret du token -> SOPS (webui_console_token)
+# Privilèges du rôle tenant : clone + cycle de vie VM + allocation disque + usage
+# des bridges (SDN.Use, exigé par PVE 8 pour attacher une NIC). AUCUN droit hyperviseur.
+tenant_token_privs: >-
+  VM.Allocate VM.Clone VM.Config.Disk VM.Config.CPU VM.Config.Memory
+  VM.Config.Network VM.Config.Options VM.Config.Cloudinit VM.Config.CDROM
+  VM.Config.HWType VM.PowerMgmt VM.Audit Datastore.AllocateSpace
+  Datastore.Audit SDN.Use Pool.Allocate
+
+# --- Tokens webui bornés : table pilotant tasks/scope.yml (webui_token_one.yml) ---
+# Le rôle boucle sur (scope de l'env courant) × webui_token_types et crée role + user
+# (prefix par env) + ACL (scopée au pool de l'env) + token privsep=0. ACL : /pool/<pool>
+# toujours ; + storages (backup+VM) et bridges (SDN) pour backup. Un env par run.
+proxmox_webui_tokens: true
+webui_token_types:
+  - role: "{{ webui_power_role }}"
+    privs: "{{ webui_power_privs }}"
+    user_base: "webui-power@pve"
+    token_id: "{{ webui_power_token_id }}"
+    secret_key: "webui_power_token"
+    storages: []
+    sdn: false
+    comment: "puissance VM tenant"
+  - role: "{{ webui_backup_role }}"
+    privs: "{{ webui_backup_privs }}"
+    user_base: "webui-backup@pve"
+    token_id: "{{ webui_backup_token_id }}"
+    secret_key: "webui_backup_token"
+    storages: ["{{ proxmox_storage_backup_id }}", "{{ proxmox_storage_vm_id }}"]
+    sdn: true
+    comment: "sauvegarde VM tenant"
+  - role: "{{ webui_console_role }}"
+    privs: "{{ webui_console_privs }}"
+    user_base: "webui-console@pve"
+    token_id: "{{ webui_console_token_id }}"
+    secret_key: "webui_console_token"
+    storages: []
+    sdn: false
+    comment: "console VM tenant"
+
+# --- Construction des templates de VM tenant (tasks/scope.yml) ----
+# Le catalogue (tenant_templates) + le rôle de clone sont dans variables/vars.yml.
+# Ici, les réglages de BUILD (côté PVE). pool/user = le scope tenant (vars.yml).
+proxmox_build_templates: true
+tenant_templates_download_dir: "/var/lib/vz/template/cloud-images"
+# NIC du template sur le bridge TENANTS : le token n'a SDN.Use QUE sur vmbr3, et
+# cloner vérifie le bridge SOURCE du template -> il doit être vmbr3 (sinon 403
+# SDN.Use). Surtout PAS vmbr1 (donnerait au token un accès à l'infra). Les clones
+# surchargent de toute façon la NIC (vmbr3 + VLAN du tenant).
+tenant_templates_bridge: "{{ bridges.tenants }}"
+tenant_templates_datastore_disk: "vm-storage"
+tenant_templates_pool: "{{ tenant_token_pool }}"
+tenant_templates_user: "{{ tenant_token_user }}"
+
+# --- Token API (pour OpenTofu) ----------------------------------------------
+# Désactivé : OpenTofu s'authentifie à l'API en root@pam par mot de passe
+# (requis pour le nesting des conteneurs), pas par token. Repasser à true si un
+# jour un consommateur a besoin d'un token (ex: futur consommateur).
+proxmox_create_api_token: false
+proxmox_api_token_user: "root@pam"
+proxmox_api_token_id: "tofu"
+proxmox_api_token_privsep: false
+
+# --- Wake-on-LAN -----------------------------------------------------------
+# Active le WoL (magic packet) de façon persistante sur la carte réseau du PVE,
+# pour que le PiKVM puisse le rallumer. "auto" = interface de la route par
+# défaut. Prérequis matériel : WoL activé dans le BIOS/UEFI.
+proxmox_enable_wol: true
+proxmox_wol_interface: "auto"

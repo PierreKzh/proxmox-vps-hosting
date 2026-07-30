@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# ===========================================================================
+# BROKER « tenant-netrules » — capacité BORNÉE appelée par le runner via sudo.
+# DÉCLARATIF, deux fonctions :
+#   sync       (forwards)  < « pub_ip pub_port tenant_ip tenant_port » par ligne
+#                          -> REMPLACE la map @forwards (DNAT WAN->tenant), atomique.
+#   sync-proxy (reverse-proxy) < « tenant_ip port » par ligne
+#                          -> REMPLACE la chaîne site tenant_proxy (allow revproxy(DMZ)
+#                             -> tenant:port). Le runner ne pose JAMAIS de règle
+#                             arbitraire : données validées ici (dst dans le subnet tenants).
+#
+#   tenant-netrules sync | sync-proxy     # < liste sur stdin
+# ===========================================================================
+set -euo pipefail
+
+TENANTS_PREFIX="{{ firewall_tenants_supernet | regex_replace('\\.0\\.0/16$', '.') }}"  # ex. 10.120.
+MIN_PUB_PORT={{ firewall_tenant_pub_port_min }}
+MAX_PUB_PORT={{ firewall_tenant_pub_port_max }}
+REVPROXY_IP="{{ firewall_revproxy_ip }}"
+
+die() { echo "tenant-netrules: $*" >&2; exit 1; }
+is_uint() { [[ "$1" =~ ^[0-9]+$ ]]; }
+
+case "${1:-}" in
+  sync)
+    elems=""
+    while read -r pub_ip pub_port t_ip t_port _; do
+      [ -z "${pub_ip:-}" ] && continue
+      [[ "$t_ip" == ${TENANTS_PREFIX}* ]]                                              || die "dst $t_ip hors subnet tenants"
+      is_uint "$pub_port" && (( pub_port >= MIN_PUB_PORT && pub_port <= MAX_PUB_PORT )) || die "pub_port $pub_port hors plage $MIN_PUB_PORT-$MAX_PUB_PORT"
+      is_uint "$t_port" && (( t_port >= 1 && t_port <= 65535 ))                         || die "t_port $t_port invalide"
+      [[ "$pub_ip" =~ ^[0-9.]+$ ]]                                                       || die "pub_ip $pub_ip invalide"
+      elems+="$pub_ip . $pub_port : $t_ip . $t_port, "
+    done
+    # Remplacement ATOMIQUE de la map (flush + add). Vide -> simple flush. (NE PAS
+    # utiliser ${elems:+..{..}} : les accolades nft cassent l'expansion bash si vide.)
+    if [ -z "$elems" ]; then
+      nft flush map inet tenants forwards
+    else
+      nft -f - <<NFT
+flush map inet tenants forwards
+add element inet tenants forwards { ${elems%, } }
+NFT
+    fi
+    ;;
+  sync-proxy)
+    rules=""
+    while read -r t_ip t_port _; do
+      [ -z "${t_ip:-}" ] && continue
+      [[ "$t_ip" == ${TENANTS_PREFIX}* ]]                      || die "backend $t_ip hors subnet tenants"
+      is_uint "$t_port" && (( t_port >= 1 && t_port <= 65535 )) || die "port $t_port invalide"
+      # NI iifname NI oifname : entrée = eth2.<vlan_revproxy>, sortie = eth3.<vlan_tenant>
+      # (sous-interfaces VLAN, pas les trunks) -> les noms ne matcheraient pas. Le couple
+      # saddr (IP du revproxy) + daddr (backend précis dans le subnet tenants) borne la règle.
+      rules+="add rule inet site tenant_proxy ip saddr $REVPROXY_IP ip daddr $t_ip tcp dport $t_port ct state new accept"$'\n'
+    done
+    # Remplacement ATOMIQUE de la chaîne : flush + add dans UNE transaction nft. Si
+    # l'ajout échoue (blip, process tué), la chaîne garde son contenu précédent — pas
+    # de fenêtre « flushée vide » qui casserait le reverse-proxy. (Vide -> simple flush.)
+    nft list chain inet site tenant_proxy >/dev/null 2>&1 || die "chaîne tenant_proxy absente (déployer le fw)"
+    { echo "flush chain inet site tenant_proxy"; printf '%s' "$rules"; } | nft -f -
+    ;;
+  *)
+    die "usage: tenant-netrules sync | sync-proxy  (liste sur stdin)"
+    ;;
+esac

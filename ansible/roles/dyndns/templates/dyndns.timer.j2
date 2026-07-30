@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Déclenche la mise à jour DNS périodiquement
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec={{ dyndns_interval }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

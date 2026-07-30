@@ -1,0 +1,63 @@
+---
+# ≈ rôle ssh, version Arch. OpenSSH est préinstallé sur PiKVM ; le service s'appelle
+# `sshd` (pas `ssh`, pas de ssh.socket comme sur Debian). On garantit l'activation,
+# le durcissement via un drop-in, et la clé publique d'administration (root par clé).
+
+- name: S'assurer qu'OpenSSH est installé (pacman)
+  community.general.pacman:
+    name: openssh
+    state: present
+
+- name: Activer et démarrer sshd au boot
+  ansible.builtin.service:
+    name: sshd
+    state: started
+    enabled: true
+
+# --- Clé publique d'administration (accès Ansible par clé) ------------------
+- name: Injecter la clé SSH publique d'administration (root)
+  ansible.posix.authorized_key:
+    user: "{{ ansible_user }}"
+    key: "{{ admin_ssh_pubkey }}"
+    state: present
+  when: admin_ssh_pubkey | default('') | length > 0
+
+# --- Durcissement via un drop-in (n'écrase pas le sshd_config d'origine) -----
+# On garantit d'abord que sshd_config lit bien le répertoire drop-in : certaines
+# images n'ont pas la directive Include. On la pose en tête (avant tout bloc Match).
+- name: Garantir l'Include du répertoire drop-in dans sshd_config
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    line: "Include /etc/ssh/sshd_config.d/*.conf"
+    insertbefore: BOF
+    firstmatch: true
+    state: present
+
+- name: Déposer la configuration SSH durcie (drop-in)
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-ansible-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Géré par Ansible (rôle pikvm)
+      PermitRootLogin {{ pikvm_ssh_permit_root_login }}
+      PasswordAuthentication {{ pikvm_ssh_password_authentication }}
+      # Sans ceci, PAM (UsePAM yes, défaut Arch) laisse passer le mot de passe via
+      # l'auth clavier-interactif MALGRÉ PasswordAuthentication no. Debian livre déjà
+      # « no » ; Arch/PiKVM le laisse à « yes » → à couper explicitement.
+      KbdInteractiveAuthentication {{ pikvm_ssh_password_authentication }}
+      PubkeyAuthentication yes
+      X11Forwarding no
+  notify: Redémarrer sshd
+
+- name: Valider la configuration sshd avant tout redémarrage
+  ansible.builtin.command: sshd -t
+  changed_when: false
+
+# Vérifie que sshd écoute EN LOCAL (127.0.0.1) sur l'hôte cible.
+- name: Vérifier que SSH écoute (port {{ ansible_port | default(22) }})
+  ansible.builtin.wait_for:
+    port: "{{ ansible_port | default(22) }}"
+    host: "127.0.0.1"
+    timeout: 10

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# Déployé par Ansible (rôle runner, tasks/tofu.yml). NE PAS éditer sur la machine.
+# ===========================================================================
+# Garde anti-clobber d'une SAUVEGARDE/RESTAURATION tenant en cours.
+#
+# Une restauration WebUI = `qmrestore --force` : la VM tenant est brièvement détruite
+# puis réécrite. Si le réconciliateur lance `tofu apply` pendant cette fenêtre, bpg voit
+# la VM « absente » et la RE-CLONE vierge depuis le template -> la restauration est
+# ÉCRASÉE (incident réel). Pendant toute l'opération, PVE pose un `lock` sur la VM
+# (create/backup/rollback...) : on le DÉTECTE et le reconcile SAUTE ce cycle (le timer
+# repassera dans la minute). Le back n'a AUCUN canal vers le runner ; la coordination
+# passe par l'état PVE que les DEUX voient (lock de la VM + tâche active du nœud).
+#
+# Exit 0 = opération en cours -> le reconcile doit s'abstenir.
+# Exit 1 = rien en cours (ou API illisible) : BEST-EFFORT, on ne bloque JAMAIS le
+#          reconcile sur une erreur d'API (sinon un souci PVE gèlerait tout le provisioning).
+#
+# ⚠️ Un lock FANTÔME (qmrestore/clone crashé) ferait sauter le reconcile en boucle —
+#    mais un tel lock casse DÉJÀ tofu (il refuse de modifier une VM verrouillée). Le
+#    remède est le même dans les deux cas : `qm unlock <vmid>` sur le PVE.
+# ===========================================================================
+import sys
+import json
+import ssl
+import urllib.request
+
+CRED = "{{ tenant_token_cred_file }}"
+NODE = "{{ machines.pve.node | default('pve') }}"
+# Locks posés par une sauvegarde / restauration / snapshot (op destructive potentielle).
+LOCKS = {"backup", "create", "rollback", "snapshot"}
+
+
+def _cred(key):
+    try:
+        with open(CRED) as fh:
+            for line in fh:
+                s = line.strip()
+                if s.startswith(key):
+                    return s.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return ""
+
+
+def _api(endpoint, token, path):
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    req = urllib.request.Request(
+        endpoint.rstrip("/") + "/api2/json" + path,
+        headers={"Authorization": "PVEAPIToken=" + token},
+    )
+    with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
+        return json.load(resp).get("data")
+
+
+def _tenant_vmids(tenants_file):
+    import yaml
+    doc = yaml.safe_load(open(tenants_file)) or {}
+    return {
+        vm["vmid"]
+        for t in (doc.get("tenants") or {}).values()
+        for vm in (t.get("vms") or [])
+    }
+
+
+def main():
+    tenants_file = sys.argv[1] if len(sys.argv) > 1 else "tenants.yml"
+    try:
+        vmids = _tenant_vmids(tenants_file)
+    except Exception:
+        return 1
+    if not vmids:
+        return 1
+    endpoint, token = _cred("proxmox_endpoint"), _cred("proxmox_api_token")
+    if not endpoint or not token:
+        return 1
+
+    # 1) Une VM tenant porte un lock backup/create/rollback/snapshot -> op en cours.
+    #    (qmrestore --force pose `lock: create` pendant TOUTE la restauration.)
+    for vmid in vmids:
+        try:
+            st = _api(endpoint, token, "/nodes/{}/qemu/{}/status/current".format(NODE, vmid))
+        except Exception:
+            continue  # VM momentanément illisible (réécriture conf) : on ne conclut rien ici
+        if st and st.get("lock") in LOCKS:
+            sys.stderr.write("vmid {} verrouillée (lock={})\n".format(vmid, st.get("lock")))
+            return 0
+
+    # 2) Best-effort : une tâche qmrestore active sur le nœud (couvre la micro-fenêtre où
+    #    la conf de la VM est absente). Ignoré si le token n'a pas le droit de lister les
+    #    tâches -> la garde 1 (lock) suffit dans le cas nominal.
+    try:
+        for task in (_api(endpoint, token, "/nodes/{}/tasks?source=active&limit=200".format(NODE)) or []):
+            if task.get("type") == "qmrestore":
+                sys.stderr.write("restauration (qmrestore) active sur le nœud\n")
+                return 0
+    except Exception:
+        pass
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

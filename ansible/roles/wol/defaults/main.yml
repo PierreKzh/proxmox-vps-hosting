@@ -1,0 +1,16 @@
+---
+# ===========================================================================
+# Rôle wol : prépare le PiKVM pour réveiller le PVE par "magic packet".
+# Rôle Arch-ONLY (installe le paquet 'wol' via pacman) : seul le PiKVM l'utilise.
+# ===========================================================================
+
+# Adresse MAC de la carte réseau du PVE (celle reliée au LAN, ip 192.168.50.150).
+# >>> À RENSEIGNER dans host_vars (format aa:bb:cc:dd:ee:ff).
+wol_pve_mac: ""
+
+# Adresse de broadcast vers laquelle envoyer le paquet (LAN home).
+wol_broadcast: "192.168.50.255"
+
+# Emplacement du script déposé sur le PiKVM (root : pas d'utilisateur 'pi').
+wol_script_path: "/root/wake-pve.sh"
+wol_script_owner: "root"

@@ -1,0 +1,29 @@
+---
+# WebUI front (DMZ, zone webui VLAN 31) : web/OAuth, sans secret durable.
+# Connexion via le pare-feu (ProxyJump).
+#   ansible-playbook playbooks/webui_front.yml
+#
+- name: Configurer le WebUI front (DMZ)
+  hosts: webui_front
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+      tags: [always]
+
+    - name: Récupérer les facts
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - webui_front

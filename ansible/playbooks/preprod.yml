@@ -1,0 +1,28 @@
+---
+# ===========================================================================
+# PREPROD — déploie TOUT ce dont preprod a besoin en UNE commande
+# (deploy.sh --env preprod), dans l'ordre de CONNECTIVITÉ (le pare-feu = jump host).
+#
+#   1) play « pve » : joue SEULEMENT le rôle proxmox (create) = NODE FIXE idempotent
+#      + SCOPE preprod (pool preprod-tenants + user + tokens provision/webui + templates
+#      9100/9101 + ACL). On importe le RÔLE, PAS proxmox.yml : preprod ne rejoue donc
+#      PAS le durcissement OS du nœud physique partagé (base/dns/ssh/nut/mail_client/
+#      supervision, prod-only — secrets nœud absents du SOPS preprod, et évite le
+#      « flapping » de config du nœud .150 entre les deux envs).
+#   2) les 5 briques APP. PAS de vpn_infra / ddns / mail / pikvm : prod-only.
+#
+# L'overlay variables/env/preprod.yml est passé en extra-vars par deploy.sh. Le scope
+# suppose que les bridges de l'env (vmbr4/5/6) existent -> le « tofu build » tourne
+# AVANT (deploy.sh). Le TEARDOWN (destroy) est playbooks/proxmox_delete.yml.
+# ===========================================================================
+- name: Scope PVE preprod (node fixe idempotent + scope de l'env)
+  hosts: pve
+  become: false          # connexion déjà en root@pam
+  roles:
+    - proxmox            # create (défaut) : node fixe idempotent + scope preprod
+
+- import_playbook: firewall.yml
+- import_playbook: runner.yml
+- import_playbook: revproxy.yml
+- import_playbook: webui_back.yml
+- import_playbook: webui_front.yml

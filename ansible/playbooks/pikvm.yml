@@ -1,0 +1,62 @@
+---
+# Configure le PiKVM (Arch Linux ARM) — accès de secours matériel au serveur
+# (KVM-sur-IP) + VPN WireGuard de secours + Wake-on-LAN + DNS dynamique.
+#   ansible-playbook playbooks/pikvm.yml
+#
+# ┌─ Rôles ────────────────────────────────────────────────────────────────────┐
+# │ pikvm     : équivalent ARCH des rôles Debian base + dns + updates + ssh,    │
+# │             PLUS le mot de passe de l'app PiKVM (kvmd-htpasswd). C'est LE    │
+# │             rôle « système » de cette machine (un seul OS particulier).     │
+# │ wireguard : VPN de secours (rôle PARTAGÉ, rendu OS-aware pacman/apt).       │
+# │ dyndns     : DNS dynamique cloud.example.com (rôle PARTAGÉ, OS-aware).     │
+# │ wol       : Wake-on-LAN du PVE (rôle dédié, désormais Arch-only).           │
+# └────────────────────────────────────────────────────────────────────────────┘
+#
+# Rootfs READ-ONLY : PiKVM démarre « / » en lecture seule. On le remonte en rw dans
+# pre_tasks et on le repasse en ro dans post_tasks. Si un rôle échoue, le rootfs
+# reste en rw — bénin : le prochain run (ou un reboot) rétablit le ro.
+#
+# Privilèges : l'utilisateur Ansible EST root (pas de 'pi', sudo non garanti) →
+# `become: false` (cf. host_vars/pikvm.yml).
+- name: Configurer le PiKVM (mdp app + base + DNS + SSH + WireGuard + WoL)
+  hosts: pikvm
+  become: false
+  gather_facts: false      # facts récupérés APRÈS le chargement des secrets
+
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      no_log: true
+
+    - name: Récupérer les facts
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+    - name: Remonter le rootfs « / » en écriture (PiKVM read-only)
+      ansible.builtin.command: mount -o remount,rw /
+      changed_when: false
+
+    - name: Remonter « /boot » en écriture (si monté séparément)
+      ansible.builtin.command: mount -o remount,rw /boot
+      changed_when: false
+      failed_when: false
+
+  roles:
+    - pikvm        # mdp app + base + DNS + SSH + updates (version Arch)
+    - wireguard    # VPN de secours
+    - dyndns        # DNS dynamique
+    - wol          # Wake-on-LAN du PVE
+
+  post_tasks:
+    - name: Repasser « /boot » en lecture seule
+      ansible.builtin.command: mount -o remount,ro /boot
+      changed_when: false
+      failed_when: false
+
+    - name: Repasser le rootfs « / » en lecture seule
+      ansible.builtin.command: mount -o remount,ro /
+      changed_when: false
+      failed_when: false

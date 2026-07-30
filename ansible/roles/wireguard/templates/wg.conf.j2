@@ -1,0 +1,47 @@
+# {{ ansible_managed }}
+# Serveur WireGuard - interface {{ wireguard_interface }}
+[Interface]
+Address = {{ wireguard_address }}
+ListenPort = {{ wireguard_port }}
+PrivateKey = {{ wireguard_private_key }}
+{% if wireguard_enable_nat | bool %}
+# Forcer le forwarding IPv4 au montage de wg0 : au boot, la mise en place du
+# réseau peut le remettre à 0 APRÈS systemd-sysctl, ce qui casse le routage du
+# tunnel (handshake OK mais "pas d'accès"). wg-quick démarre après le réseau.
+PostUp = sysctl -q -w net.ipv4.ip_forward=1
+# NAT + filtrage via nftables : table dédiée créée au montage, supprimée au démontage.
+PostUp = nft add table inet wireguard
+PostUp = nft add chain inet wireguard forward '{ type filter hook forward priority 0; policy {{ "drop" if wireguard_restrict_routing else "accept" }}; }'
+{% if wireguard_restrict_routing %}
+# Filtrage par IP : seuls les peers 'allowed_to_route' atteignent les réseaux
+# autorisés ; les autres peers se connectent mais ne routent nulle part.
+PostUp = nft add rule inet wireguard forward ct state established,related accept
+{% for peer in wireguard_peers if peer.allowed_to_route | default(false) %}
+PostUp = nft add rule inet wireguard forward iifname "{{ wireguard_interface }}" ip saddr {{ peer.address }} ip daddr {% raw %}{{% endraw %} {{ wireguard_routed_networks | join(', ') }} {% raw %}}{% endraw %} accept
+{% endfor %}
+{% else %}
+# Mode ouvert : tout le trafic du tunnel est routé (cas PiKVM).
+PostUp = nft add rule inet wireguard forward iifname "{{ wireguard_interface }}" accept
+PostUp = nft add rule inet wireguard forward oifname "{{ wireguard_interface }}" accept
+{% endif %}
+PostUp = nft add chain inet wireguard postrouting '{ type nat hook postrouting priority srcnat; }'
+{% if wireguard_restrict_routing %}
+{% if wireguard_masquerade_networks | length > 0 %}
+# Masquerade CIBLÉ : seuls ces réseaux sont atteints derrière l'IP de la VM.
+# Les autres réseaux routés (ex. home) gardent l'IP SOURCE du client VPN, ce
+# qui permet au pare-feu de n'autoriser que la connexion VPN (pas la VM entière).
+PostUp = nft add rule inet wireguard postrouting oifname "{{ wireguard_nat_interface_resolved }}" ip daddr {% raw %}{{% endraw %} {{ wireguard_masquerade_networks | join(', ') }} {% raw %}}{% endraw %} masquerade
+{% endif %}
+{% else %}
+# Mode ouvert : tout le trafic sortant est masqué (cas PiKVM, tunnel complet).
+PostUp = nft add rule inet wireguard postrouting oifname "{{ wireguard_nat_interface_resolved }}" masquerade
+{% endif %}
+PostDown = nft delete table inet wireguard
+{% endif %}
+
+{% for peer in wireguard_peers %}
+# {{ peer.name }}
+[Peer]
+PublicKey = {{ peer.public_key }}
+AllowedIPs = {{ peer.address }}/32
+{% endfor %}

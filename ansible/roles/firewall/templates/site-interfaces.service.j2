@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# Interfaces de ZONE du pare-feu (passerelle DMZ + trunk tenants), posées hors
+# cloud-init. La logique est dans le script (tolérant + auto-diagnostic), pas en
+# inline, pour ne pas faire échouer le boot/déploiement si une interface manque.
+[Unit]
+Description=Interfaces de zone du pare-feu (passerelle DMZ + trunk tenants)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/site-interfaces-up
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,29 @@
+---
+# Configure la VM en pare-feu/routeur nftables (déjà créée par OpenTofu).
+#   ansible-playbook playbooks/firewall.yml
+#
+- name: Configurer la VM pare-feu (nftables)
+  hosts: fw
+  become: true
+  gather_facts: false   # facts récupérés APRÈS les secrets (sinon become échoue)
+
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+      tags: [always]   # secrets nécessaires au become (même en exécution partielle)
+
+    - name: Récupérer les facts (maintenant que become a son mot de passe)
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - firewall

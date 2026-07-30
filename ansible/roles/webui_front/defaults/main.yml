@@ -1,0 +1,6 @@
+---
+# WebUI front (DMZ) : web server-rendered, sans secret durable. Déployé par tasks/main.yml.
+webui_user: "webui"
+webui_dir: "/opt/webui"
+webui_front_port: 8080      # HTTP interne ; le revproxy termine le TLS devant
+# (cookies « secure » gérés automatiquement par l'app via secure:'auto' + trust proxy)

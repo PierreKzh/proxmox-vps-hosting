@@ -1,0 +1,10 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# ===========================================================================
+# Point d'entrée nftables au boot. NE FAIT QUE des `include` — JAMAIS de
+# `flush ruleset` (sinon on effacerait les données runtime de la table tenants).
+# Les tables sont composées dans /etc/nftables.d/ :
+#   10-site.nft    : table inet site (recomposée, modèle PULL)
+#   20-tenants.nft : structure de table inet tenants (éléments posés au runtime)
+# ===========================================================================
+include "/etc/nftables.d/*.nft"

@@ -1,0 +1,31 @@
+---
+# Configure la VM en serveur WireGuard d'accès à l'infra. Connexion via le
+# pare-feu (ProxyJump). Le DNAT du port UDP et les flux sont composés côté
+# pare-feu depuis host_vars/vpn_infra.yml (exposed_flows / exposed_nat / routes).
+#   ansible-playbook playbooks/vpn_infra.yml
+#
+- name: Configurer le serveur WireGuard (accès infra)
+  hosts: vpn_infra
+  become: true
+  gather_facts: false   # facts récupérés APRÈS les secrets (sinon become échoue)
+
+  pre_tasks:
+    - name: Charger les secrets (SOPS)
+      community.sops.load_vars:
+        file: "../../variables/{{ secrets_file }}"
+      become: false
+      no_log: true
+      tags: [always]
+
+    - name: Récupérer les facts (maintenant que become a son mot de passe)
+      ansible.builtin.setup:
+
+    - name: Vérifier la connexion SSH (ping Ansible)
+      ansible.builtin.ping:
+
+  roles:
+    - base
+    - dns
+    - updates
+    - ssh
+    - wireguard

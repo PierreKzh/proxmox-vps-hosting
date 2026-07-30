@@ -1,0 +1,18 @@
+---
+# WebUI back (infra). DB + clé SOPS + git + allocations. NON exposé : joint seulement
+# par le front (flux déclaré côté front). Sortie git (443) via l'egress infra.
+
+ansible_become_password: "{{ webui_back_password | default(omit) }}"
+
+# Flux pare-feu DÉCLARÉ ici (modèle PULL) : le back joint l'API Proxmox (PVE côté
+# home) pour les ACTIONS DE PUISSANCE des VM tenant (allumer/éteindre/redémarrer)
+# avec son token borné WebuiPower. Évalué AVANT l'isolation infra->home (cf. site.nft).
+exposed_flows:
+  - chain: forward
+    iif: infra
+    saddr: "{{ machines.webui_back.host }}"
+    oif: home
+    daddr: "{{ machines.pve.host }}"
+    proto: tcp
+    dport: 8006
+    comment: "webui-back -> API Proxmox (puissance VM)"

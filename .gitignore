@@ -1,0 +1,22 @@
+# Secrets en clair — JAMAIS commités. Gabarits : variables/*/secrets.example.yml ;
+# on les copie en secrets.yml (ignoré à tout niveau) puis on chiffre en
+# variables/*/secrets.sops.yml (versionné). Voir SOPS.
+# secrets.<env>.yml = clair par env (ex. preprod) ; seul le .sops.yml est versionné.
+secrets.yml
+secrets.preprod.yml
+
+# OpenTofu : le state est VERSIONNÉ car CHIFFRÉ au repos (PBKDF2/AES-GCM, cf.
+# opentofu/_encryption.tf). On n'ignore que ses backups (.backup, .pre-encrypt-bak…),
+# qui peuvent être en clair, + le cache, le lock et les tfvars.
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+terraform.tfvars
+crash.log
+
+# Config locale de Claude Code (non partagée)
+.claude/
+
+# scripts scratch temporaires (tests manuels)
+_*.py
+_*.sh

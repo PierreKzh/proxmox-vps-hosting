@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# Front web de la WebUI (DMZ), Node.js/Express. Écoute en HTTP sur :{{ webui_front_port }}
+# (TLS/443 terminé par le revproxy). Appelle l'API back avec le secret partagé + jeton.
+[Unit]
+Description=WebUI front (web, Node.js)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={{ webui_user }}
+Group={{ webui_user }}
+WorkingDirectory={{ webui_dir }}
+EnvironmentFile={{ webui_dir }}/webui.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node {{ webui_dir }}/app.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths={{ webui_dir }}
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

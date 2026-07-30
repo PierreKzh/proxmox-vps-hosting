@@ -1,0 +1,181 @@
+---
+# Déploie le back WebUI : outillage (git/age/sops/PyYAML), clés (age + deploy key),
+# clone vps-tenants, code d'allocation/persistance, API FastAPI (uvicorn).
+
+- name: Paquets (git, age, PyYAML, acl, venv/pip, curl)
+  ansible.builtin.apt:
+    name: [git, age, python3-yaml, acl, python3-venv, python3-pip, curl]   # acl : become_user ; curl : timer de sauvegarde
+    state: present
+    update_cache: true
+
+- name: Installer sops (binaire de release)
+  ansible.builtin.get_url:
+    url: "https://github.com/getsops/sops/releases/download/v{{ webui_sops_version }}/sops-v{{ webui_sops_version }}.linux.amd64"
+    dest: /usr/local/bin/sops
+    mode: "0755"
+
+- name: Utilisateur de service webui
+  ansible.builtin.user:
+    name: "{{ webui_user }}"
+    system: true
+    home: "{{ webui_dir }}"
+    shell: /usr/sbin/nologin
+    create_home: true
+
+- name: Répertoire de travail
+  ansible.builtin.file:
+    path: "{{ webui_dir }}"
+    state: directory
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0750"
+
+- name: Déposer la clé age (back-only ; chiffre app-data.yml — le runner ne l'a pas)
+  ansible.builtin.copy:
+    content: "{{ webui_age_key | trim }}\n"
+    dest: "{{ webui_age_key_file }}"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0600"
+  no_log: true
+  when: webui_age_key is defined
+
+- name: Déposer la deploy key vps-tenants (R/W ; même clé que le runner)
+  ansible.builtin.copy:
+    content: "{{ tenants_deploy_key | trim }}\n"   # newline final OBLIGATOIRE (OpenSSH)
+    dest: "{{ webui_deploy_key_file }}"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0600"
+  no_log: true
+  when: tenants_deploy_key is defined
+
+# Clone via ssh.github.com:443 (le fw bloque le port 22 en egress infra, comme le runner).
+# Clone directement la branche de l'ENV (tenants_branch : main en prod, preprod en
+# preprod) -> pas de clone transitoire des données prod (chiffrées clé prod). Le store
+# re-fetch/reset ensuite sur cette même branche (WEBUI_BRANCH) au démarrage.
+- name: "Cloner vps-tenants (données : tenants.yml + app-data.yml + state)"
+  ansible.builtin.git:
+    repo: "ssh://git@ssh.github.com:443/{{ runner_github.owner }}/{{ runner_github.repo }}.git"
+    dest: "{{ webui_data_dir }}"
+    key_file: "{{ webui_deploy_key_file }}"
+    accept_hostkey: true
+    version: "{{ tenants_branch | default('main') }}"
+    update: false            # le store gère ensuite le clone (pull/commit/push)
+  become_user: "{{ webui_user }}"
+
+- name: Déposer le code WebUI (allocation + persistance + métier + API)
+  ansible.builtin.copy:
+    src: "webui/{{ item }}"
+    dest: "{{ webui_dir }}/{{ item }}"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0644"
+  loop: [alloc.py, store.py, ops.py, pve.py, crypto.py, main.py]
+  notify: Redémarrer webui-api
+
+- name: Fichier d'environnement (clé publique age + secret partagé front/back)
+  ansible.builtin.copy:
+    content: |
+      WEBUI_AGE_PUBKEY={{ webui.age_pubkey }}
+      WEBUI_API_SECRET={{ webui_api_secret }}
+      WEBUI_BRANCH={{ tenants_branch | default('main') }}
+      WEBUI_ADMIN_EMAIL={{ webui.admin_email | default('admin@example.com') }}
+      WEBUI_TENANT_SUBNET_PREFIX={{ networks.tenants.supernet.split('.')[0:2] | join('.') }}
+      WEBUI_TENANT_VLAN_BASE={{ networks.tenants.vlan_base }}
+      WEBUI_TENANT_VMID_BASE={{ networks.tenants.vmid_base | default(10000) }}
+      WEBUI_VM_CONFIG={{ {'os_list': webui.os_list, 'quota': webui.quota, 'backups': webui.backups, 'public_host': webui.public_host} | to_json }}
+      WEBUI_PVE_ENDPOINT=https://{{ machines.pve.host }}:8006/
+      WEBUI_PVE_NODE={{ webui_pve_node }}
+      WEBUI_PVE_BACKUP_STORAGE={{ webui_pve_backup_storage }}
+      WEBUI_PWD_AGE_RECIPIENT={{ password_age_recipient }}
+      WEBUI_GOOGLE_CLIENT_ID={{ webui.google_client_id }}
+      WEBUI_GOOGLE_CLIENT_SECRET={{ webui_google_client_secret }}
+      WEBUI_SESSION_TOKEN_SECRET={{ webui_session_token_secret }}
+    dest: "{{ webui_dir }}/webui.env"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0640"
+  no_log: true
+  notify: Redémarrer webui-api
+
+- name: Déposer le secret du token de puissance Proxmox (depuis SOPS ; EnvironmentFile optionnel)
+  # Le token est CRÉÉ par le rôle proxmox (scope.yml, tous les envs) ; ici on ne
+  # fait que déposer son secret (le back ne fait AUCUN admin PVE). Absent de SOPS -> non déposé,
+  # les actions de puissance échouent proprement (HTTP 502) tant qu'il manque.
+  ansible.builtin.copy:
+    dest: "{{ webui_power_token_file }}"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0640"
+    content: |
+      WEBUI_PVE_TOKEN={{ webui_power_token }}
+  no_log: true
+  when: webui_power_token is defined
+  notify: Redémarrer webui-api
+
+- name: Déposer le secret du token de SAUVEGARDE Proxmox (rôle WebuiBackup borné)
+  # Créé par le rôle proxmox (scope.yml, tous les envs). Absent de SOPS -> non déposé : les
+  # actions de sauvegarde échouent proprement (HTTP 502) tant qu'il manque.
+  ansible.builtin.copy:
+    dest: "{{ webui_backup_token_file }}"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0640"
+    content: |
+      WEBUI_PVE_BACKUP_TOKEN={{ webui_backup_token }}
+  no_log: true
+  when: webui_backup_token is defined
+  notify: Redémarrer webui-api
+
+- name: Déposer le secret du token de CONSOLE Proxmox (rôle WebuiConsole borné)
+  # Créé par le rôle proxmox (scope.yml, tous les envs). Absent de SOPS -> non déposé : la
+  # console échoue proprement (HTTP 502) tant qu'il manque, le reste marche.
+  ansible.builtin.copy:
+    dest: "{{ webui_console_token_file }}"
+    owner: "{{ webui_user }}"
+    group: "{{ webui_user }}"
+    mode: "0640"
+    content: |
+      WEBUI_PVE_CONSOLE_TOKEN={{ webui_console_token }}
+  no_log: true
+  when: webui_console_token is defined
+  notify: Redémarrer webui-api
+
+- name: Créer le venv et installer FastAPI + uvicorn + PyYAML + WS (uvicorn[standard], aiohttp)
+  ansible.builtin.pip:
+    # uvicorn[standard] : support WebSocket serveur (lib websockets) pour la console noVNC.
+    # aiohttp : client WebSocket async côté back pour relayer vers PVE (vncwebsocket).
+    name: [fastapi, "uvicorn[standard]", pyyaml, aiohttp]   # pyyaml : le venv est isolé, store.py l'importe
+    virtualenv: "{{ webui_dir }}/venv"
+    virtualenv_command: python3 -m venv
+  become_user: "{{ webui_user }}"
+  notify: Redémarrer webui-api
+
+- name: Déposer le service systemd de l'API
+  ansible.builtin.template:
+    src: webui-api.service.j2
+    dest: /etc/systemd/system/webui-api.service
+    mode: "0644"
+  notify: Redémarrer webui-api
+
+- name: Activer et démarrer webui-api
+  ansible.builtin.systemd_service:
+    name: webui-api
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Déposer le service + timer de sauvegarde automatique
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop: [webui-backup.service, webui-backup.timer]
+
+- name: Activer et (re)démarrer le timer de sauvegarde (ré-arme sur changement d'OnCalendar)
+  ansible.builtin.systemd_service:
+    name: webui-backup.timer
+    enabled: true
+    state: restarted
+    daemon_reload: true

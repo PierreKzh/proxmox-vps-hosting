@@ -1,0 +1,32 @@
+---
+# Rôle reverse-proxy (DMZ) : nginx en façade HTTP(S) des tenants.
+#   - 80  : proxy HTTP (routage par Host) -> backend tenant
+#   - 443 : PASSTHROUGH TLS (stream + ssl_preread, routage par SNI) -> backend tenant
+# AUCUN cert géré ici (c'est l'applicatif du tenant). Pas de cache.
+# Le mapping domaine->backend est posé DYNAMIQUEMENT par le broker (le runner pousse).
+
+revproxy_broker_dir: "/usr/local/sbin"
+revproxy_broker_user: "{{ machines.revproxy.user }}"          # 'debian'
+# Clé PUBLIQUE du runner autorisée (forced-command) à piloter le broker. Partagée
+# avec le fw (runner_broker_pubkey, vars.yml). Vide -> on n'installe pas l'accès.
+revproxy_runner_broker_pubkey: "{{ runner_broker_pubkey }}"
+
+# Dossiers de conf générés par le broker (1 include glob chacun dans nginx.conf).
+revproxy_http_dir: "/etc/nginx/tenants-http.d"
+revproxy_stream_dir: "/etc/nginx/tenants-stream.d"
+
+# Subnet tenants : le broker n'accepte QUE des backends ici-dedans.
+revproxy_tenants_supernet: "{{ networks.tenants.supernet }}"
+
+# --- WebUI (panel) : exposition HTTPS STATIQUE (pas via le broker) -----------
+# Le revproxy TERMINE le TLS pour ce domaine (cert Let's Encrypt) et proxy vers le
+# front en DMZ. Les tenants restent en passthrough. Domaine = hôte public de la
+# plateforme. Le SNI de ce domaine est routé (stream) vers un terminateur local 8443.
+revproxy_webui_domain: "{{ webui.public_host }}"
+revproxy_webui_backend: "{{ machines.webui_front.host }}:{{ webui.front_port }}"
+revproxy_certbot_email: "{{ webui.le_email }}"
+revproxy_acme_webroot: "/var/www/certbot"
+revproxy_webui_tls_port: 8443             # terminateur TLS local (127.0.0.1)
+# Dossier (glob-inclus par nginx) où webui-cert-ensure dépose le serveur 8443 ssl UNE
+# FOIS le cert obtenu -> nginx démarre même sans cert, le HTTPS s'active tout seul.
+revproxy_webui_tls_dir: "/etc/nginx/webui-tls.d"

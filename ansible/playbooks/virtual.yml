@@ -1,0 +1,14 @@
+---
+# ===========================================================================
+# VIRTUAL — (re)configure UNIQUEMENT les machines virtuelles (VM/CT), sans
+# toucher au PVE ni au PiKVM. Ordre de connectivité (pare-feu d'abord).
+#   ansible-playbook playbooks/virtual.yml
+# ===========================================================================
+- import_playbook: firewall.yml
+- import_playbook: vpn_infra.yml
+- import_playbook: ddns.yml
+- import_playbook: mail.yml
+- import_playbook: runner.yml
+- import_playbook: revproxy.yml
+- import_playbook: webui_back.yml
+- import_playbook: webui_front.yml

@@ -1,0 +1,5 @@
+---
+- name: Appliquer le clavier console
+  ansible.builtin.command: setupcon --save --force
+  changed_when: false
+  failed_when: false   # pas de console active (lancé en SSH) -> appliqué au boot

@@ -1,0 +1,14 @@
+---
+# ===========================================================================
+# TEARDOWN du scope PVE de l'env courant — joue le rôle proxmox en mode delete
+# (proxmox_action=delete) : supprime pool + users + tokens + templates de l'env
+# (name == env). NODE + rôles PVE partagés CONSERVÉS. Appelé par deploy.sh
+# (--env <env> --destroy). L'env vient de l'overlay (-e @variables/env/<env>.yml).
+#   ansible-playbook playbooks/proxmox_delete.yml -e @variables/env/preprod.yml
+# ===========================================================================
+- name: Teardown scope PVE tenant (environnement courant)
+  hosts: pve
+  become: false          # connexion déjà en root@pam
+  roles:
+    - role: proxmox      # delete : teardown du scope de l'env (node + rôles PVE conservés)
+      proxmox_action: delete

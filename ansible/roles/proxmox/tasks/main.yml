@@ -1,0 +1,33 @@
+---
+# ===========================================================================
+# Rôle proxmox — UN SEUL rôle, piloté par la variable `proxmox_action` :
+#
+#   create (défaut) : NODE FIXE (node.yml, add-only idempotent, jouable par
+#     N'IMPORTE QUEL env : posé une fois, non re-posé) + SCOPE de l'env courant
+#     (scope.yml : pool/user/tokens/templates/ACL, filtré name == env).
+#
+#   delete : TEARDOWN du scope de l'env (scope_delete.yml). NODE + rôles PVE
+#     partagés CONSERVÉS (jamais supprimés).
+#
+# Invoqué DIRECTEMENT (roles: [proxmox]) — aucun playbook n'importe un autre :
+#   create -> playbooks/proxmox.yml (prod, + rôles OS) et playbooks/preprod.yml.
+#   delete -> playbooks/proxmox_delete.yml (proxmox_action=delete), câblé dans deploy.sh.
+# Fichiers de tasks : node.yml (nœud fixe) · scope.yml (+tenant_scope_one.yml /
+# webui_token_one.yml, corps de boucle) · scope_delete.yml (teardown).
+# ===========================================================================
+
+- name: NODE FIXE + SCOPE de l'env courant (create)
+  when: (proxmox_action | default('create')) == 'create'
+  block:
+    - name: NODE — nœud fixe (dépôts/ZFS/datastores/token API/WoL, idempotent)
+      ansible.builtin.import_tasks: node.yml
+    - name: SCOPE — scope de l'env courant (pool/user/tokens/templates/ACL)
+      ansible.builtin.import_tasks: scope.yml
+
+# include_tasks (dynamique) et NON import_tasks : sinon, pendant un run `create`, les
+# NOMS de tâches de scope_delete.yml (« [{{ _s.name }}]… ») sont templés alors que `_s`
+# (set_fact interne, sauté par le when) n'existe pas -> warnings « _s is undefined ».
+# En include_tasks, le fichier n'est chargé QUE si le when est vrai (delete).
+- name: SCOPE — teardown de l'env courant (delete)
+  ansible.builtin.include_tasks: scope_delete.yml
+  when: (proxmox_action | default('create')) == 'delete'

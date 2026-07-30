@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# ===========================================================================
+# DISPATCHER « tenant-broker » — cible du forced-command de la clé du runner.
+# C'est la SEULE commande que la clé du runner peut lancer (authorized_keys :
+# command="tenant-broker"). Il lit la commande demandée dans $SSH_ORIGINAL_COMMAND,
+# vérifie le VERBE et route vers le broker correspondant (qui valide ses arguments
+# en sudo NOPASSWD scopé). Tout le reste est refusé.
+#
+# Vocabulaire (envoyé par le runner) :
+#   vlan add|del <net_id>
+#   netrules add <pub_ip> <pub_port> <tenant_ip> <tenant_port> | del <pub_ip> <pub_port>
+# ===========================================================================
+set -euo pipefail
+
+read -r -a args <<< "${SSH_ORIGINAL_COMMAND:-}"
+verb="${args[0]:-}"
+rest=("${args[@]:1}")
+
+case "$verb" in
+  vlan)     exec sudo {{ firewall_broker_dir }}/tenant-vlan "${rest[@]}" ;;
+  netrules) exec sudo {{ firewall_broker_dir }}/tenant-netrules "${rest[@]}" ;;
+  *) echo "tenant-broker: commande refusée ('$verb')" >&2; exit 2 ;;
+esac
